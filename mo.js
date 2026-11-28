@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 보스 오토봇 v4.16 (Act 3 Y-90 Calibration + Full Features)
+// @name         모닥 온라인 보스 오토봇 v4.19
 // @namespace    http://tampermonkey.net/
-// @version      4.16
+// @version      4.19
 // @match        https://modakmmo.com/*
 // @grant        none
 // ==/UserScript==
@@ -57,6 +57,26 @@
 
     function setBossTier(bossIndex, tier) {
         localStorage.setItem(`modak_boss_tier_${Number(bossIndex)}`, String(tier));
+    }
+
+    // 💡 [보스 전용 좌표 오류 맵 임시 격리(Circuit Breaker)]
+    const BROKEN_BOSS_MAPS = new Map(); // mapName -> expireTimestamp
+    const BROKEN_MAP_COOLDOWN_MS = 30 * 60 * 1000; // 30분 격리
+
+    function markBossMapBroken(mapName, reason = "") {
+        if (!mapName) return;
+        BROKEN_BOSS_MAPS.set(mapName, Date.now() + BROKEN_MAP_COOLDOWN_MS);
+        console.warn(`🚨 [안전장치 작동] '${mapName}' 보스 이동 실패로 30분간 보스 출동에서 격리합니다. ${reason}`);
+    }
+
+    function isBossMapBroken(mapName) {
+        const expire = BROKEN_BOSS_MAPS.get(mapName);
+        if (!expire) return false;
+        if (Date.now() > expire) {
+            BROKEN_BOSS_MAPS.delete(mapName);
+            return false;
+        }
+        return true;
     }
 
     // 💡 [기본 내장 사냥터 실측 위치]
@@ -147,7 +167,7 @@
             { to: "붉은숲 피난처", portal: { x: 51.72, y: 670.36 } }
         ],
         "난파선 해변": [
-            { to: "암초섬", portal: { x: 659.52, y: 606.55 } }
+            { to: "암초섬", portal: { x: 660.94, y: 605.41 } }
         ],
         "암초섬": [
             { to: "난파선 해변", portal: { x: 646.31, y: 611.95 } },
@@ -170,6 +190,7 @@
         }
     }
 
+    let isMasterBotEnabled = localStorage.getItem('modak_master_bot_enabled') !== 'false';
     let selectedHuntingGround = localStorage.getItem('modak_default_ground') || "wasteland_1";
     let isBossHuntingEnabled = localStorage.getItem('modak_boss_hunt_enabled') !== 'false';
     let isShopSellEnabled = localStorage.getItem('modak_shop_sell_enabled') !== 'false';
@@ -303,7 +324,7 @@
         return false;
     }
 
-    // 💡 연속 글라이딩 + 관성 예측 조기 브레이크 엔진
+    // 💡 연속 글라이딩 + 관성 예측 조기 브레이크 + 안전장치(벽 막힘 4.2초 조기 탈출)
     async function glideToTarget(targetX, targetY, radiusX = 3.5, radiusY = 2.8, maxTimeoutSec = 20, token = runToken, watchBossIdx = -1) {
         console.log(`🧭 [글라이딩] (${targetX.toFixed(2)}, ${targetY.toFixed(2)}) 이동 시작`);
         const startTime = Date.now();
@@ -327,6 +348,8 @@
 
         let prevPos = null;
         let lastMoveProgressTime = Date.now();
+        let minDist = Infinity;
+        let lastDistImproveTime = Date.now();
 
         try {
             while (Date.now() - startTime < maxTimeoutSec * 1000) {
@@ -349,11 +372,22 @@
                 const diffY = targetY - cur.y;
                 const absX = Math.abs(diffX);
                 const absY = Math.abs(diffY);
+                const curDist = Math.hypot(diffX, diffY);
 
                 if (absX <= radiusX && absY <= radiusY) {
                     stopAll();
                     await sleep(60);
                     return true;
+                }
+
+                // 안전장치 1: 4.2초 동안 목표에 전혀 가까워지지 못하면(벽/맵 경계 막힘) 즉시 조기 중단
+                if (curDist < minDist - 0.5) {
+                    minDist = curDist;
+                    lastDistImproveTime = Date.now();
+                } else if (Date.now() - lastDistImproveTime > 4200) {
+                    stopAll();
+                    console.warn(`  -> [조기 중단] 목표(${targetX.toFixed(1)}, ${targetY.toFixed(1)}) 접근 불가 (벽 막힘 또는 좌표 오류 의심)`);
+                    return false;
                 }
 
                 if (Math.abs(targetX - predictedX) <= radiusX && Math.abs(targetY - predictedY) <= radiusY && activeKeys.size > 0) {
@@ -392,6 +426,7 @@
                             await sleep(220);
                             fireKey('keyup', unstickKey);
                             lastMoveProgressTime = Date.now();
+                            lastDistImproveTime += 800; // 우회 동작 시간 여유 부여
                             prevPos = getCoords();
                             continue;
                         }
@@ -508,8 +543,12 @@
             const rx = attempt === 1 ? 2.2 : 1.4;
             const ry = attempt === 1 ? 1.8 : 1.2;
 
-            await glideToTarget(camp.x, camp.y, rx, ry, 12, token);
+            const arrived = await glideToTarget(camp.x, camp.y, rx, ry, 12, token);
             if (isAborted(token)) return false;
+            if (!arrived) {
+                console.warn(`  -> [모닥불 중단] ${curMap} 모닥불 좌표에 도달하지 못했습니다.`);
+                return false;
+            }
             await sleep(120);
 
             simulateKey('f');
@@ -561,9 +600,12 @@
         if (step.waypoints) {
             for (const wp of step.waypoints) {
                 const wpOk = await glideToTarget(wp.x, wp.y, 2.5, 2.0, 15, token, watchBossIdx);
-                if (!wpOk && isAborted(token, watchBossIdx)) return false;
+                if (!wpOk) return false;
             }
         }
+
+        // 안전장치 2: 포탈 좌표 자체에 2회 연속 도달 실패 시 즉시 중단
+        let unreachableStreak = 0;
 
         for (let attempt = 1; attempt <= 8; attempt++) {
             if (isAborted(token, watchBossIdx)) return false;
@@ -574,7 +616,17 @@
 
             await ensureMount(3, token);
             const arrived = await glideToTarget(step.portal.x, step.portal.y, rx, ry, 10, token, watchBossIdx);
-            if (!arrived && isAborted(token, watchBossIdx)) return false;
+            if (isAborted(token, watchBossIdx)) return false;
+
+            if (!arrived) {
+                unreachableStreak++;
+                if (unreachableStreak >= 2) {
+                    console.warn(`  -> [포탈 중단] '${step.to}' 포탈 좌표에 도달할 수 없어 이동을 중단합니다.`);
+                    return false;
+                }
+                continue;
+            }
+            unreachableStreak = 0;
             await sleep(60);
 
             if (document.querySelector('section.loot-panel')) {
@@ -1382,6 +1434,8 @@
 
     // 💡 [기본 사냥터 복귀 및 인벤토리 정비(판매 -> 강화 -> 보관) 실행]
     async function moveToSelectedHuntingGround(token = runToken) {
+        if (!isMasterBotEnabled) return;
+
         const allGrounds = getAllHuntingGrounds();
         const target = allGrounds.find(g => g.id === selectedHuntingGround) || allGrounds[0];
         console.log(`\n🎯 [복귀 및 정비 체크] 기본 사냥터 대상: '${target.name}' (${target.map})`);
@@ -1484,6 +1538,7 @@
 
     let isReturning = false;
     async function returnToDefaultHuntingGround() {
+        if (!isMasterBotEnabled) return;
         if (isReturning) return;
         isReturning = true;
         const myToken = ++runToken;
@@ -1500,6 +1555,7 @@
 
     // 💡 [정기 인벤토리 체크 백그라운드 타이머] (15초마다 유휴 상태 확인 후 실행)
     setInterval(async () => {
+        if (!isMasterBotEnabled) return;
         const isAnyMaintenanceEnabled = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
         if (!isAnyMaintenanceEnabled || shopCheckIntervalMin <= 0) return;
         if (Date.now() < maintenancePauseUntil) return;
@@ -1604,6 +1660,12 @@
                 const targetInfo = BOSS_TARGETS[bossIndex];
                 const retryCount = currentTarget.retries || 0;
 
+                // 마스터 OFF 전환 시 남아있는 2·3순위 대기열 자동 폐기
+                if (!isMasterBotEnabled && bossTier !== 1) {
+                    currentBossIndex = -1;
+                    continue;
+                }
+
                 if (defeatedBosses.has(bossIndex)) {
                     if (!isStaleWorker()) currentBossIndex = -1;
                     continue;
@@ -1631,15 +1693,18 @@
                         await ensureMount(3, myToken);
                         if (isStaleWorker()) break;
 
+                        let wpOk = true;
                         if (targetInfo.entryPath) {
                             for (const wp of targetInfo.entryPath) {
-                                await glideToTarget(wp.x, wp.y, 2.8, 2.3, 15, myToken, bossIndex);
-                                if (isStaleWorker()) break;
+                                wpOk = await glideToTarget(wp.x, wp.y, 2.8, 2.3, 15, myToken, bossIndex);
+                                if (!wpOk || isStaleWorker()) break;
                             }
                         }
                         if (isStaleWorker()) break;
 
-                        await glideToTarget(targetInfo.x, targetInfo.y, 3.2, 2.5, 20, myToken, bossIndex);
+                        const arrivedBoss = wpOk
+                            ? await glideToTarget(targetInfo.x, targetInfo.y, 3.2, 2.5, 20, myToken, bossIndex)
+                            : false;
                         if (isStaleWorker()) break;
 
                         if (defeatedBosses.has(bossIndex)) {
@@ -1650,6 +1715,9 @@
                         const hasHigherInQueue = bossQueue.some(b => getBossTier(b.index) < bossTier && !defeatedBosses.has(b.index));
                         if (myToken !== runToken && hasHigherInQueue) {
                             interruptedByHigherTier = true;
+                        } else if (!arrivedBoss) {
+                            // 보스 좌표 도달 실패 시 240초 허공 대기 없이 즉시 실패 처리
+                            navFailed = true;
                         } else {
                             const res = await huntBossAndLoot(240, myToken);
                             if (isStaleWorker()) break;
@@ -1670,7 +1738,7 @@
                 if (isStaleWorker()) break;
 
                 if (interruptedByHigherTier) {
-                    if (!defeatedBosses.has(bossIndex)) {
+                    if (!defeatedBosses.has(bossIndex) && (isMasterBotEnabled || bossTier === 1)) {
                         const insertPos = bossQueue.findIndex(b => getBossTier(b.index) > bossTier);
                         if (insertPos === -1) bossQueue.push(currentTarget);
                         else bossQueue.splice(insertPos, 0, currentTarget);
@@ -1681,7 +1749,7 @@
                 }
 
                 if (navFailed) {
-                    if (!defeatedBosses.has(bossIndex) && retryCount < 2) {
+                    if (!defeatedBosses.has(bossIndex) && retryCount < 2 && (isMasterBotEnabled || bossTier === 1)) {
                         console.log(`  -> [출동 실패: 미처치] '${targetInfo.name}' 처치 미확인! 마을 귀환 후 재출동합니다. (${retryCount + 1}/2)`);
                         await smartReturnTown(myToken);
                         if (isStaleWorker()) break;
@@ -1694,7 +1762,11 @@
                         }
                     } else {
                         console.log(`  -> [출동 종료] '${targetInfo.name}' 처치 확인 또는 재시도 한도 초과. 다음 일정을 확인합니다.`);
-                        if (bossQueue.some(b => !defeatedBosses.has(b.index))) {
+                        if (!defeatedBosses.has(bossIndex)) {
+                            // 안전장치 3: 보스 이동 최종 실패 맵 30분 격리
+                            markBossMapBroken(targetInfo.map, `(${targetInfo.name})`);
+                        }
+                        if (bossQueue.some(b => !defeatedBosses.has(b.index) && (isMasterBotEnabled || getBossTier(b.index) === 1))) {
                             await smartReturnTown(myToken);
                             if (isStaleWorker()) break;
                         }
@@ -1714,8 +1786,12 @@
         }
 
         if (myWorkerId === activeWorkerId && !isHandlingDeath && bossQueue.length === 0) {
-            console.log("  -> [전체 보스 루틴 종료] 예약 보스가 없으므로 기본 사냥터 복귀 및 정비 루틴을 시작합니다.");
-            await returnToDefaultHuntingGround();
+            if (isMasterBotEnabled) {
+                console.log("  -> [전체 보스 루틴 종료] 예약 보스가 없으므로 기본 사냥터 복귀 및 정비 루틴을 시작합니다.");
+                await returnToDefaultHuntingGround();
+            } else {
+                console.log("  -> [1순위 보스 완료] 전체 기능 OFF 상태이므로 기본 사냥터 복귀 및 정비를 생략합니다.");
+            }
         } else if (myWorkerId === activeWorkerId && !isHandlingDeath && bossQueue.some(b => !defeatedBosses.has(b.index))) {
             executeBossQueueWorker();
         }
@@ -1725,6 +1801,17 @@
         if (!getBossEnabledStatus(bossIndex)) return;
         const tier = getBossTier(bossIndex);
 
+        // 전체 기능 OFF일 때는 1순위 보스만 예외 허용
+        if (!isMasterBotEnabled && tier !== 1) return;
+
+        // 격리된 보스 맵 생략
+        const targetMap = BOSS_TARGETS[bossIndex]?.map;
+        if (targetMap && isBossMapBroken(targetMap)) {
+            console.log(`⛔ [격리 맵 생략] [${bossIndex}] ${bossName} ('${targetMap}' 좌표 오류 격리 중)`);
+            return;
+        }
+
+        // 1순위(최우선)만 보스 OFF 및 사냥 시간대 제한 무시 (2·3순위는 설정 준수)
         if (tier > 1) {
             if (!isBossHuntingEnabled) return;
             if (!isCurrentTimeInBossRange()) return;
@@ -1753,6 +1840,7 @@
     }
 
     async function checkAndHandleDeath() {
+        if (!isMasterBotEnabled && currentBossIndex === -1) return;
         if (isHandlingDeath) return;
         const deathOverlay = document.querySelector('div.death-overlay');
         if (!deathOverlay) return;
@@ -1795,11 +1883,13 @@
         isHandlingDeath = false;
         currentBossIndex = -1;
 
-        if (bossQueue.length > 0) {
+        if (bossQueue.some(b => !defeatedBosses.has(b.index) && (isMasterBotEnabled || getBossTier(b.index) === 1))) {
             executeBossQueueWorker();
-        } else {
+        } else if (isMasterBotEnabled) {
             console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
             await returnToDefaultHuntingGround();
+        } else {
+            console.log("  -> [부활 완료] 전체 기능 OFF 상태이므로 마을에서 대기합니다.");
         }
     }
 
@@ -1844,7 +1934,7 @@
                 </div>
                 <div style="padding:12px 14px;max-height:420px;overflow-y:auto;">
                     <div style="font-size:11px;color:#aaa;margin-bottom:8px;line-height:1.4;">
-                        • <span style="color:#ffca28;">1순위</span>: 시간대·OFF 무시 출동 / 2·3순위 전투 중단<br>
+                        • <span style="color:#ffca28;">1순위</span>: 전체 OFF·시간대·보스 OFF 무시 출동 / 2·3순위 중단<br>
                         • <span style="color:#4fc3f7;">2순위</span>: 1순위 다음 출동 / 3순위 전투 중단
                     </div>
                     <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
@@ -1885,7 +1975,7 @@
         };
     }
 
-    // 💡 설정 UI
+    // 💡 설정 UI (마스터 ON/OFF + 보스/정비/사냥터 그룹 배치)
     function createSettingsUI() {
         if (document.getElementById('modak-bot-settings-ui')) return;
         const panel = document.createElement('div');
@@ -1959,119 +2049,171 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 스마트 라우팅 v4.16</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.19</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
             </div>
             <div id="bot-content" style="padding:12px 14px;">
-                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-                    <span style="font-size:12px;font-weight:bold;">보스 자동 사냥:</span>
-                    <button id="toggle-boss-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isBossHuntingEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
-                        ${isBossHuntingEnabled ? 'ON' : 'OFF'}
-                    </button>
-                </div>
-                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-                    <span style="font-size:12px;font-weight:bold;">보스 목록·우선순위:</span>
-                    <button id="open-filter-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:1px solid #555;cursor:pointer;background:#3b4252;color:#fff;">
-                        선택 ⚙️
+                <!-- ⚡ 전체 기능 마스터 스위치 -->
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 8px;margin-bottom:10px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:5px;">
+                    <span style="font-size:12px;font-weight:bold;color:#fff;">⚡ 전체 기능 작동:</span>
+                    <button id="toggle-master-btn" style="padding:3px 10px;font-size:11px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
+                        ${isMasterBotEnabled ? 'ON' : 'OFF'}
                     </button>
                 </div>
 
-                <!-- 📦 공통 마을 정비 조건 -->
-                <div id="maint-common-box" style="background:rgba(144,202,249,0.06);border:1px solid rgba(144,202,249,0.2);border-radius:5px;padding:6px 8px;margin-bottom:8px;opacity:${isAnyMaintOn ? '1' : '0.45'};">
-                    <div style="font-size:11px;font-weight:bold;color:#90caf9;margin-bottom:5px;">📦 마을 정비 공통 조건</div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                        <div style="display:flex;align-items:center;gap:4px;">
-                            <span style="font-size:11px;color:#bbb;">기준:</span>
-                            <select id="shop-slot-select" title="정비 시작 가방 칸수 기준" style="padding:2px 4px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;">
-                                ${slotOptionsHTML}
-                            </select>
-                        </div>
-                        <div style="display:flex;align-items:center;gap:4px;">
-                            <span style="font-size:11px;color:#bbb;">주기:</span>
-                            <select id="shop-interval-select" title="일반 사냥 중 주기적 가방 확인 시간" style="padding:2px 5px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;">
-                                ${intervalOptionsHTML}
-                            </select>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 🏪 상점 자동 판매 -->
-                <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:5px;padding:6px 8px;margin-bottom:8px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-                        <span style="font-size:12px;font-weight:bold;">상점 자동 판매:</span>
-                        <button id="toggle-shop-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isShopSellEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
-                            ${isShopSellEnabled ? 'ON' : 'OFF'}
+                <div id="bot-sub-controls" style="opacity:${isMasterBotEnabled ? '1' : '0.45'};pointer-events:${isMasterBotEnabled ? 'auto' : 'none'};">
+                    <!-- 🎯 보스 설정 그룹 -->
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:12px;font-weight:bold;">보스 자동 사냥:</span>
+                        <button id="toggle-boss-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isBossHuntingEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
+                            ${isBossHuntingEnabled ? 'ON' : 'OFF'}
                         </button>
                     </div>
-                    <div id="shop-options-area" style="opacity:${isShopSellEnabled ? '1' : '0.45'};">
-                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                            <span style="font-size:11px;color:#aaa;">판매 등급:</span>
-                            <div style="display:flex;align-items:center;gap:8px;">
-                                ${gradeCheckboxesHTML}
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:12px;font-weight:bold;">보스 목록·우선순위:</span>
+                        <button id="open-filter-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:1px solid #555;cursor:pointer;background:#3b4252;color:#fff;">
+                            선택 ⚙️
+                        </button>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.1);">
+                        <span style="font-size:12px;font-weight:bold;">사냥 시간대:</span>
+                        <div style="display:flex;align-items:center;gap:3px;">
+                            <select id="start-h" style="padding:2px;background:#333;color:#fff;border:1px solid #555;border-radius:3px;font-size:11px;">${startH}</select>
+                            <span style="font-size:11px;">~</span>
+                            <select id="end-h" style="padding:2px;background:#333;color:#fff;border:1px solid #555;border-radius:3px;font-size:11px;">${endH}</select>
+                        </div>
+                    </div>
+
+                    <!-- 📦 공통 마을 정비 조건 -->
+                    <div id="maint-common-box" style="background:rgba(144,202,249,0.06);border:1px solid rgba(144,202,249,0.2);border-radius:5px;padding:6px 8px;margin-bottom:8px;opacity:${isAnyMaintOn ? '1' : '0.45'};">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                        <span style="font-size:11px;font-weight:bold;color:#90caf9;">📦 마을 정비 공통 조건</span>
+                        <span id="maint-timer-display" style="font-size:11px;font-family:monospace;color:#ffd54f;background:rgba(0,0,0,0.35);padding:1px 6px;border-radius:3px;border:1px solid rgba(255,213,79,0.25);">--:--</span>
+                    </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                            <div style="display:flex;align-items:center;gap:4px;">
+                                <span style="font-size:11px;color:#bbb;">기준:</span>
+                                <select id="shop-slot-select" title="정비 시작 가방 칸수 기준" style="padding:2px 4px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;">
+                                    ${slotOptionsHTML}
+                                </select>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:4px;">
+                                <span style="font-size:11px;color:#bbb;">주기:</span>
+                                <select id="shop-interval-select" title="일반 사냥 중 주기적 가방 확인 시간" style="padding:2px 5px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;">
+                                    ${intervalOptionsHTML}
+                                </select>
                             </div>
                         </div>
-                        <div id="rare-sub-option-row" style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;border-top:1px dashed rgba(255,255,255,0.08);opacity:${isRareChecked ? '1' : '0.45'};">
-                            <span style="font-size:11px;color:#90caf9;">↳ 레어 세부 옵션:</span>
-                            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#e3f2fd;cursor:${isRareChecked ? 'pointer' : 'not-allowed'};">
-                                <input type="checkbox" id="exclude-gloves-boots-chk" ${isExcludeRareGlovesBoots ? 'checked' : ''} ${isRareChecked ? '' : 'disabled'} style="margin:0;cursor:inherit;">
-                                <span>장갑·장화 제외</span>
-                            </label>
+                    </div>
+
+                    <!-- 🏪 상점 자동 판매 -->
+                    <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:5px;padding:6px 8px;margin-bottom:8px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                            <span style="font-size:12px;font-weight:bold;">상점 자동 판매:</span>
+                            <button id="toggle-shop-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isShopSellEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
+                                ${isShopSellEnabled ? 'ON' : 'OFF'}
+                            </button>
+                        </div>
+                        <div id="shop-options-area" style="opacity:${isShopSellEnabled ? '1' : '0.45'};">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                <span style="font-size:11px;color:#aaa;">판매 등급:</span>
+                                <div style="display:flex;align-items:center;gap:8px;">
+                                    ${gradeCheckboxesHTML}
+                                </div>
+                            </div>
+                            <div id="rare-sub-option-row" style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;border-top:1px dashed rgba(255,255,255,0.08);opacity:${isRareChecked ? '1' : '0.45'};">
+                                <span style="font-size:11px;color:#90caf9;">↳ 레어 세부 옵션:</span>
+                                <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#e3f2fd;cursor:${isRareChecked ? 'pointer' : 'not-allowed'};">
+                                    <input type="checkbox" id="exclude-gloves-boots-chk" ${isExcludeRareGlovesBoots ? 'checked' : ''} ${isRareChecked ? '' : 'disabled'} style="margin:0;cursor:inherit;">
+                                    <span>장갑·장화 제외</span>
+                                </label>
+                            </div>
                         </div>
                     </div>
-                </div>
 
-                <!-- 🔨 자동 강화 목표 -->
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                    <span style="font-size:12px;font-weight:bold;">자동 강화 목표:</span>
-                    <div style="display:flex;align-items:center;gap:4px;">
-                        <select id="enhance-level-select" style="padding:2px 4px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;">
-                            ${enhanceOptionsHTML}
+                    <!-- 🔨 자동 강화 목표 -->
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="font-size:12px;font-weight:bold;">자동 강화 목표:</span>
+                        <div style="display:flex;align-items:center;gap:4px;">
+                            <select id="enhance-level-select" style="padding:2px 4px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;">
+                                ${enhanceOptionsHTML}
+                            </select>
+                            <button id="toggle-enhance-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isAutoEnhanceEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
+                                ${isAutoEnhanceEnabled ? 'ON' : 'OFF'}
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 📥 보관함 자동 보관 -->
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                        <span style="font-size:12px;font-weight:bold;">보관함 자동 보관:</span>
+                        <button id="toggle-storage-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isStorageDepositEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
+                            ${isStorageDepositEnabled ? 'ON' : 'OFF'}
+                        </button>
+                    </div>
+
+                    <!-- 🗺️ 기본 사냥터 선택 -->
+                    <div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:8px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                            <span style="font-size:12px;font-weight:bold;">기본 사냥터 선택:</span>
+                            <button id="add-ground-btn" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid #4caf50;cursor:pointer;background:#1b5e20;color:#fff;" title="현재 서 있는 맵과 좌표를 기본 사냥터로 추가">
+                                + 현재 위치
+                            </button>
+                        </div>
+                        <select id="ground-select" style="width:100%;padding:5px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:12px;cursor:pointer;margin-bottom:6px;">
                         </select>
-                        <button id="toggle-enhance-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isAutoEnhanceEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
-                            ${isAutoEnhanceEnabled ? 'ON' : 'OFF'}
-                        </button>
-                    </div>
-                </div>
-
-                <!-- 📥 보관함 자동 보관 -->
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                    <span style="font-size:12px;font-weight:bold;">보관함 자동 보관:</span>
-                    <button id="toggle-storage-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isStorageDepositEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
-                        ${isStorageDepositEnabled ? 'ON' : 'OFF'}
-                    </button>
-                </div>
-
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                    <span style="font-size:12px;font-weight:bold;">사냥 시간대:</span>
-                    <div style="display:flex;align-items:center;gap:3px;">
-                        <select id="start-h" style="padding:2px;background:#333;color:#fff;border:1px solid #555;border-radius:3px;font-size:11px;">${startH}</select>
-                        <span style="font-size:11px;">~</span>
-                        <select id="end-h" style="padding:2px;background:#333;color:#fff;border:1px solid #555;border-radius:3px;font-size:11px;">${endH}</select>
-                    </div>
-                </div>
-                <div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:8px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-                        <span style="font-size:12px;font-weight:bold;">기본 사냥터 선택:</span>
-                        <button id="add-ground-btn" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid #4caf50;cursor:pointer;background:#1b5e20;color:#fff;" title="현재 서 있는 맵과 좌표를 기본 사냥터로 추가">
-                            + 현재 위치
-                        </button>
-                    </div>
-                    <select id="ground-select" style="width:100%;padding:5px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:12px;cursor:pointer;margin-bottom:6px;">
-                    </select>
-                    <div id="custom-ground-controls" style="display:none;justify-content:flex-end;gap:5px;">
-                        <button id="rename-ground-btn" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid #666;cursor:pointer;background:#37474f;color:#eee;">
-                            이름 수정
-                        </button>
-                        <button id="delete-ground-btn" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid #8e2424;cursor:pointer;background:#5c1a1a;color:#ffcdd2;">
-                            삭제
-                        </button>
+                        <div id="custom-ground-controls" style="display:none;justify-content:flex-end;gap:5px;">
+                            <button id="rename-ground-btn" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid #666;cursor:pointer;background:#37474f;color:#eee;">
+                                이름 수정
+                            </button>
+                            <button id="delete-ground-btn" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid #8e2424;cursor:pointer;background:#5c1a1a;color:#ffcdd2;">
+                                삭제
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
         `;
         document.body.appendChild(panel);
+
+        // 마스터 ON/OFF 버튼 이벤트 (OFF 시 1순위 보스 외 대기열·정비·사냥터 복귀 즉시 중지)
+        const masterBtn = panel.querySelector('#toggle-master-btn');
+        const subControlsEl = panel.querySelector('#bot-sub-controls');
+        masterBtn.onclick = async () => {
+            isMasterBotEnabled = !isMasterBotEnabled;
+            localStorage.setItem('modak_master_bot_enabled', isMasterBotEnabled);
+            masterBtn.style.background = isMasterBotEnabled ? '#1565c0' : '#616161';
+            masterBtn.innerText = isMasterBotEnabled ? 'ON' : 'OFF';
+            subControlsEl.style.opacity = isMasterBotEnabled ? '1' : '0.45';
+            subControlsEl.style.pointerEvents = isMasterBotEnabled ? 'auto' : 'none';
+
+            if (!isMasterBotEnabled) {
+                console.log("🛑 [전체 기능 OFF] 일반 보스·마을 정비·사냥터 복귀를 중지합니다. (1순위 보스는 예외 출동)");
+                // 2·3순위 대기열 제거
+                for (let i = bossQueue.length - 1; i >= 0; i--) {
+                    if (getBossTier(bossQueue[i].index) !== 1) {
+                        bossQueue.splice(i, 1);
+                    }
+                }
+                // 현재 1순위 보스 사냥 중이 아니라면 진행 중인 이동/사냥 즉시 정지
+                if (currentBossIndex === -1 || getBossTier(currentBossIndex) !== 1) {
+                    runToken++;
+                    activeWorkerId++;
+                    currentBossIndex = -1;
+                    isRunning = false;
+                    isReturning = false;
+                    await setAutoHunting(false);
+                    if (bossQueue.some(b => !defeatedBosses.has(b.index) && getBossTier(b.index) === 1)) {
+                        executeBossQueueWorker();
+                    }
+                }
+            } else {
+                console.log("✅ [전체 기능 ON] 모든 자동화 감시를 재개합니다.");
+                lastInventoryCheckTime = Date.now();
+            }
+        };
 
         const maintCommonBoxEl = panel.querySelector('#maint-common-box');
         const shopOptionsAreaEl = panel.querySelector('#shop-options-area');
@@ -2326,6 +2468,40 @@
             content.style.display = collapsed ? 'none' : 'block';
             toggleBtn.innerText = collapsed ? '[펼치기]' : '[접기]';
         };
+        // 마을 정비 주기 카운트다운 타이머 (1초마다 UI 갱신)
+        const maintTimerEl = panel.querySelector('#maint-timer-display');
+        const updateMaintTimerUI = () => {
+            if (!maintTimerEl) return;
+            const anyMaint = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
+            if (!isMasterBotEnabled || !anyMaint || shopCheckIntervalMin <= 0) {
+                maintTimerEl.innerText = '--:--';
+                maintTimerEl.style.color = '#888';
+                return;
+            }
+            const now = Date.now();
+            if (now < maintenancePauseUntil) {
+                const pauseRemainSec = Math.max(0, Math.ceil((maintenancePauseUntil - now) / 1000));
+                const pm = String(Math.floor(pauseRemainSec / 60)).padStart(2, '0');
+                const ps = String(pauseRemainSec % 60).padStart(2, '0');
+                maintTimerEl.innerText = `유예 ${pm}:${ps}`;
+                maintTimerEl.style.color = '#ff8a80';
+                return;
+            }
+            const targetTime = lastInventoryCheckTime + shopCheckIntervalMin * 60 * 1000;
+            const remainMs = targetTime - now;
+            if (remainMs <= 0) {
+                maintTimerEl.innerText = '곧 점검';
+                maintTimerEl.style.color = '#81c784';
+            } else {
+                const totalSec = Math.ceil(remainMs / 1000);
+                const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+                const s = String(totalSec % 60).padStart(2, '0');
+                maintTimerEl.innerText = `⏱ ${m}:${s}`;
+                maintTimerEl.style.color = '#ffd54f';
+            }
+        };
+        updateMaintTimerUI();
+        setInterval(updateMaintTimerUI, 1000);
     }
 
     // 💡 채팅 감시 (월드 이벤트 보스 출현/처치 + 가방 가득 참 시스템 메시지 감지)
@@ -2345,8 +2521,9 @@
             processedMessages.delete(firstKey);
         }
 
-        // 1) 시스템 메시지: 가방 가득 참 감지
+        // 1) 시스템 메시지: 가방 가득 참 감지 (전체 기능 ON일 때만 동작)
         if (node.classList.contains('is-system') && text.includes("보관 공간이 부족해 아이템을 획득하지 못했습니다")) {
+            if (!isMasterBotEnabled) return;
             if (Date.now() < maintenancePauseUntil) return;
             const now = Date.now();
             if (now - lastBagFullTriggerTime > 60000) {
@@ -2375,6 +2552,9 @@
             if (!getBossEnabledStatus(bIdx)) return;
 
             const tier = getBossTier(bIdx);
+            // 전체 기능 OFF일 때는 1순위 보스만 예외 출동 허용
+            if (!isMasterBotEnabled && tier !== 1) return;
+
             if (tier === 1 || isBossHuntingEnabled) {
                 const reactionDelay = Math.floor(Math.random() * 251) + 900;
                 setTimeout(() => enqueueBossTask(bIdx, bName), reactionDelay);
@@ -2408,10 +2588,11 @@
 
     // 💡 [테스트 전용 강제 중단 및 이동 검증 헬퍼]
     window.testStop = async () => {
-        console.log("🛑 [테스트 강제 중단] 모든 이동/보스 대기 및 대기열을 즉시 초기화합니다.");
+        console.log("🛑 [테스트 강제 중단] 모든 이동/보스 대기, 대기열 및 격리 목록을 즉시 초기화합니다.");
         runToken++;
         activeWorkerId++;
         bossQueue.length = 0;
+        BROKEN_BOSS_MAPS.clear();
         currentBossIndex = -1;
         isRunning = false;
         isReturning = false;
@@ -2457,5 +2638,5 @@
     window.testBlacksmith = visitBlacksmithAndEnhance;
     window.testStorage = visitStorageAndDeposit;
 
-    console.log("모닥 온라인 스마트 라우팅 네비게이션 v4.16 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.19 로딩 완료!");
 })();
