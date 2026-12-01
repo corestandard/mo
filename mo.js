@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 보스 오토봇 v4.19
+// @name         모닥 온라인 자동화 v4.20
 // @namespace    http://tampermonkey.net/
-// @version      4.19
+// @version      4.20
 // @match        https://modakmmo.com/*
 // @grant        none
 // ==/UserScript==
@@ -174,7 +174,7 @@
             { to: "해적의 본거지", portal: { x: 537.99, y: 628.98 }, waypoints: [{ x: 560.44, y: 648.94 }] }
         ],
         "해적의 본거지": [
-            { to: "암초섬", portal: { x: 525.79, y: 623.87 } }
+            { to: "암초섬", portal: { x: 524.12, y: 626.07 } }
         ]
     };
 
@@ -714,18 +714,38 @@
 
         if (walkPath && (walkPath.length <= 2 || walkCost <= warpCost)) {
             console.log(`  -> [포탈 직행] 캠프파이어 없이 포탈 ${walkPath.length}회 경유로 최단 이동합니다.`);
+            let walkOk = true;
             for (const step of walkPath) {
                 const ok = await traversePortalStep(step, token, watchBossIdx);
-                if (!ok) return false;
+                if (!ok) {
+                    walkOk = false;
+                    break;
+                }
             }
-            return true;
+            if (walkOk) return true;
+            if (targetMap === "모닥 마을") {
+                console.log("  -> [포탈 직행 실패] 비상 마을 귀환(B)으로 전환합니다.");
+                return await smartReturnTown(token);
+            }
+            return false;
         }
 
         console.log(`  -> [캠프파이어 워프] 원거리 이동 (도보 ${walkCost}회 vs 워프 경로)`);
         if (pathToStartCamp) {
+            let campWalkOk = true;
             for (const step of pathToStartCamp) {
                 const ok = await traversePortalStep(step, token, watchBossIdx);
-                if (!ok) return false;
+                if (!ok) {
+                    campWalkOk = false;
+                    break;
+                }
+            }
+            if (!campWalkOk) {
+                if (targetMap === "모닥 마을") {
+                    console.log("  -> [캠프파이어 이동 실패] 비상 마을 귀환(B)으로 전환합니다.");
+                    return await smartReturnTown(token);
+                }
+                return false;
             }
             curMap = getCurrentMapName();
         } else {
@@ -1476,10 +1496,14 @@
                 }
 
                 if (!isAborted(token) && !hasHighPriorityBossInQueue()) {
-                    const afterSlots = await checkInventorySlotCount();
-                    if (afterSlots !== null && afterSlots >= shopSellSlotThreshold && (beforeSlots - afterSlots) < 5) {
-                        maintenancePauseUntil = Date.now() + 10 * 60 * 1000;
-                        console.log(`🛑 [정비 일시 유예] 정비 후 가방 감소폭이 미미하여(${beforeSlots}칸 ➔ ${afterSlots}칸) 무한 왕복 방지를 위해 10분간 정비를 중지합니다.`);
+                    if (getCurrentMapName() === "모닥 마을") {
+                        const afterSlots = await checkInventorySlotCount();
+                        if (afterSlots !== null && afterSlots >= shopSellSlotThreshold && (beforeSlots - afterSlots) < 5) {
+                            maintenancePauseUntil = Date.now() + 10 * 60 * 1000;
+                            console.log(`🛑 [정비 일시 유예] 정비 후 가방 감소폭이 미미하여(${beforeSlots}칸 ➔ ${afterSlots}칸) 무한 왕복 방지를 위해 10분간 정비를 중지합니다.`);
+                        }
+                    } else {
+                        console.log("⚠️ [정비 미완료] 모닥 마을 이동 실패로 정비가 수행되지 않았습니다. (유예 미적용)");
                     }
                 }
             } else if (slots !== null) {
@@ -1934,8 +1958,8 @@
                 </div>
                 <div style="padding:12px 14px;max-height:420px;overflow-y:auto;">
                     <div style="font-size:11px;color:#aaa;margin-bottom:8px;line-height:1.4;">
-                        • <span style="color:#ffca28;">1순위</span>: 전체 OFF·시간대·보스 OFF 무시 출동 / 2·3순위 중단<br>
-                        • <span style="color:#4fc3f7;">2순위</span>: 1순위 다음 출동 / 3순위 전투 중단
+- <span style="color:#ffca28;">1순위</span>: 전체 OFF·시간대·보스 OFF 무시 출동 / 2·3순위 중단<br>
+- <span style="color:#4fc3f7;">2순위</span>: 1순위 다음 출동 / 3순위 전투 중단
                     </div>
                     <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
                         <button id="boss-all-on" style="background:#333;color:#88f;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 선택</button>
@@ -2049,7 +2073,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.19</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.20</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -2089,9 +2113,9 @@
                     <!-- 📦 공통 마을 정비 조건 -->
                     <div id="maint-common-box" style="background:rgba(144,202,249,0.06);border:1px solid rgba(144,202,249,0.2);border-radius:5px;padding:6px 8px;margin-bottom:8px;opacity:${isAnyMaintOn ? '1' : '0.45'};">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-                        <span style="font-size:11px;font-weight:bold;color:#90caf9;">📦 마을 정비 공통 조건</span>
-                        <span id="maint-timer-display" style="font-size:11px;font-family:monospace;color:#ffd54f;background:rgba(0,0,0,0.35);padding:1px 6px;border-radius:3px;border:1px solid rgba(255,213,79,0.25);">--:--</span>
-                    </div>
+                            <span style="font-size:11px;font-weight:bold;color:#90caf9;">📦 마을 정비 공통 조건</span>
+                            <span id="maint-timer-display" style="font-size:11px;font-family:monospace;color:#ffd54f;background:rgba(0,0,0,0.35);padding:1px 6px;border-radius:3px;border:1px solid rgba(255,213,79,0.25);">--:--</span>
+                        </div>
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                             <div style="display:flex;align-items:center;gap:4px;">
                                 <span style="font-size:11px;color:#bbb;">기준:</span>
@@ -2468,6 +2492,7 @@
             content.style.display = collapsed ? 'none' : 'block';
             toggleBtn.innerText = collapsed ? '[펼치기]' : '[접기]';
         };
+
         // 마을 정비 주기 카운트다운 타이머 (1초마다 UI 갱신)
         const maintTimerEl = panel.querySelector('#maint-timer-display');
         const updateMaintTimerUI = () => {
@@ -2638,5 +2663,5 @@
     window.testBlacksmith = visitBlacksmithAndEnhance;
     window.testStorage = visitStorageAndDeposit;
 
-    console.log("모닥 온라인 자동화 v4.19 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.20 로딩 완료!");
 })();
