@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.28
+// @name         모닥 온라인 자동화 v4.29
 // @namespace    http://tampermonkey.net/
-// @version      4.28
+// @version      4.29
 // @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -46,7 +46,54 @@
         13: { map: "잿빛 들판", x: 1159.17, y: 648.42, name: "철갑 채굴기" }
     };
 
-    // 💡 [기본 보스 우선순위 초기값] (저장값이 없을 때만 적용, 이후 UI에서 자유롭게 변경 가능)
+    // 💡 [정시 월드레이드 출현 시간표 (KST)] — 체크박스별 개별 제어 대상
+    const SCHEDULED_BOSS_HOURS = {
+        1: [5, 11, 22],   // 망국의 마도병기: 05:00, 11:00, 22:00
+        10: [4, 12, 21]   // 숲길의 두 사슴: 04:00, 12:00, 21:00
+    };
+
+    function getBossScheduleEnabled(bossIndex, hour) {
+        const idx = Number(bossIndex);
+        const h = Number(hour);
+        const saved = localStorage.getItem(`modak_boss_sched_${idx}_${h}`);
+        if (saved !== null) return saved === 'true';
+        // 초기 기본값: 새벽(04:00, 05:00)은 해제, 낮/밤(11:00, 12:00, 21:00, 22:00)은 체크
+        return h >= 8;
+    }
+
+    function setBossScheduleEnabled(bossIndex, hour, enabled) {
+        localStorage.setItem(`modak_boss_sched_${Number(bossIndex)}_${Number(hour)}`, String(enabled));
+    }
+
+    // 현재 시각(예고 1분 전 포함 ±15분 범위)에 해당하는 정시 슬롯이 체크되어 있는지 확인
+    function isScheduledBossAllowedNow(bossIndex) {
+        const hours = SCHEDULED_BOSS_HOURS[Number(bossIndex)];
+        if (!hours) return true; // 정시 레이드 보스가 아니면 시간표 제한 없음
+
+        const now = new Date();
+        const curTotalMin = now.getHours() * 60 + now.getMinutes();
+
+        let matchedHour = null;
+        for (const h of hours) {
+            const targetMin = h * 60;
+            let diff = Math.abs(curTotalMin - targetMin);
+            if (diff > 720) diff = 1440 - diff; // 자정 경계 보정
+            if (diff <= 15) {
+                matchedHour = h;
+                break;
+            }
+        }
+
+        // 정시 출현(예고 포함 ±15분)이라면 해당 시간 체크박스 여부 반환
+        if (matchedHour !== null) {
+            return getBossScheduleEnabled(bossIndex, matchedHour);
+        }
+
+        // 비정시 이벤트/테스트 감지 시에는 활성화된 시간 슬롯이 1개 이상 있으면 허용
+        return hours.some(h => getBossScheduleEnabled(bossIndex, h));
+    }
+
+    // 💡 [기본 보스 우선순위 초기값]
     const DEFAULT_TIER1_BOSSES = new Set([1, 10]);
     const DEFAULT_TIER2_BOSSES = new Set([11, 12, 13]);
 
@@ -221,7 +268,6 @@
     let autoEnhanceTargetLevel = parseInt(localStorage.getItem('modak_auto_enhance_level') ?? '8', 10);
     let bossHuntStartHour = parseInt(localStorage.getItem('modak_boss_start_hour') ?? '0', 10);
     let bossHuntEndHour = parseInt(localStorage.getItem('modak_boss_end_hour') ?? '24', 10);
-    let isSkipDawnTier1Boss = localStorage.getItem('modak_skip_dawn_tier1') !== 'false';
 
     let lastInventoryCheckTime = Date.now();
     let lastBagFullTriggerTime = 0;
@@ -316,7 +362,6 @@
 
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return false;
 
-        // 이미 이번 출현 주기에서 합류 텔레포트가 완료된 보스만 재클릭 차단 (보스 맵에서 사냥 중이던 초기 진입은 허용)
         if (joinedRallyBosses.has(bossIndex)) {
             return true;
         }
@@ -334,7 +379,6 @@
             await closeStorageAndWrongPanels();
             forceClickElement(rally.button);
 
-            // 다른 맵으로 이동하거나, 같은 맵 내에서 보스 위치로 순간이동(좌표 급변)했는지 확인
             const waitStart = Date.now();
             let arrived = false;
             while (Date.now() - waitStart < 5000) {
@@ -446,9 +490,8 @@
         return mapNameEl.innerText.replace(/\(.*?\)/g, '').trim();
     }
 
-    // 💡 현재 위치가 설정된 기본 사냥터(맵 + 좌표 반경 15 이내)인지 검증
     function isAtSelectedHuntingGround(target) {
-        if (!target) return true; // 등록된 사냥터가 없을 때는 현 위치 유지
+        if (!target) return true;
         const curMap = getCurrentMapName();
         if (!curMap || curMap !== target.map) return false;
         const pos = getCoords();
@@ -1667,8 +1710,7 @@
             return;
         }
 
-        // '돌아가기' 버튼으로 복귀했더라도 실제 설정된 기본 사냥터 위치인지 검증!
-        // (마을이나 다른 위치로 떨어졌다면 아래 일반 사냥터 이동 로직을 이어서 실행)
+        // '돌아가기' 버튼으로 복귀했더라도 실제 설정된 기본 사냥터 위치인지 검증
         if (returnedViaRally && !didTownMaintenance) {
             if (isAtSelectedHuntingGround(target)) {
                 await setAutoHunting(true);
@@ -1776,15 +1818,14 @@
         const bIdx = parseInt(matchedEntry[0], 10);
         const bName = matchedEntry[1].name;
 
-        // 이미 처치/쿨다운 중이거나, 이미 이번 주기에 합류 버튼을 눌렀거나, 출동/대기 중이면 무시
         if (isBossOnCooldown(bIdx) || defeatedBosses.has(bIdx)) return;
         if (joinedRallyBosses.has(bIdx)) return;
         if (currentBossIndex === bIdx || bossQueue.some(b => b.index === bIdx)) return;
         if (lastRallyScanBoss === bName && Date.now() - lastRallyScanTime < 90000) return;
 
-        const tier = getBossTier(bIdx);
-        if (tier === 1 && isDawnRestrictedForTier1()) return;
+        if (!isScheduledBossAllowedNow(bIdx)) return;
 
+        const tier = getBossTier(bIdx);
         lastRallyScanBoss = bName;
         lastRallyScanTime = Date.now();
 
@@ -1837,11 +1878,6 @@
         if (bossHuntStartHour === bossHuntEndHour) return true;
         if (bossHuntStartHour < bossHuntEndHour) return cur >= bossHuntStartHour && cur < bossHuntEndHour;
         return cur >= bossHuntStartHour || cur < bossHuntEndHour;
-    }
-    function isDawnRestrictedForTier1() {
-        if (!isSkipDawnTier1Boss) return false;
-        const cur = new Date().getHours();
-        return cur >= 3 && cur < 6; // 03:00 ~ 05:59 (03:59 사슴, 04:59 마도병기 예고 포함)
     }
 
     // 💡 패치 대응: 채팅 '처치되었습니다' 및 전리품창 없이 월드 랠리 UI 상태 변화로 처치 완료 판정
@@ -2071,12 +2107,13 @@
     function enqueueBossTask(bossIndex, bossName) {
         if (!getBossEnabledStatus(bossIndex)) return;
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return;
-        const tier = getBossTier(bossIndex);
 
-        if (tier === 1 && isDawnRestrictedForTier1()) {
-            console.log(`🌙 [새벽 정시 레이드 제외] [${bossIndex}] ${bossName} (03~06시 스킵 설정 적용)`);
+        if (!isScheduledBossAllowedNow(bossIndex)) {
+            console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName} (체크 해제된 출현 시간대이므로 건너뜁니다)`);
             return;
         }
+
+        const tier = getBossTier(bossIndex);
 
         if (!isMasterBotEnabled && tier !== 1) return;
 
@@ -2181,12 +2218,15 @@
         }
     }
 
-    // 💡 보스 목록 및 우선순위 설정 모달 UI
+    // 💡 보스 목록 및 우선순위 설정 모달 UI (마도병기·사슴 하단 3개 시간 체크박스 포함)
     function openBossFilterModal() {
         let modal = document.getElementById('modak-boss-modal');
         if (modal) {
             modal.querySelectorAll('.boss-tier-select').forEach(sel => {
                 sel.value = String(getBossTier(sel.dataset.idx));
+            });
+            modal.querySelectorAll('.boss-sched-chk').forEach(chk => {
+                chk.checked = getBossScheduleEnabled(chk.dataset.idx, chk.dataset.hour);
             });
             modal.style.display = 'flex';
             return;
@@ -2199,17 +2239,38 @@
         const listHTML = Object.entries(BOSS_TARGETS).map(([idx, b]) => {
             const tier = getBossTier(idx);
             const tierColor = tier === 1 ? '#ffca28' : (tier === 2 ? '#4fc3f7' : '#ccc');
+            const schedHours = SCHEDULED_BOSS_HOURS[Number(idx)];
+
+            const scheduleRowHTML = schedHours ? `
+                <div style="display:flex;align-items:center;gap:10px;padding:4px 0 1px 23px;margin-top:4px;border-top:1px dashed rgba(255,255,255,0.1);font-size:11px;color:#ffd54f;">
+                    <span style="color:#aaa;">↳ 출현:</span>
+                    ${schedHours.map(h => {
+                        const label = `${String(h).padStart(2, '0')}:00`;
+                        const checked = getBossScheduleEnabled(idx, h) ? 'checked' : '';
+                        return `
+                            <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:#ffe082;">
+                                <input type="checkbox" class="boss-sched-chk" data-idx="${idx}" data-hour="${h}" ${checked} style="margin:0;cursor:pointer;">
+                                <span>${label}</span>
+                            </label>
+                        `;
+                    }).join('')}
+                </div>
+            ` : '';
+
             return `
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;margin-bottom:4px;background:rgba(255,255,255,0.05);border-radius:4px;font-size:13px;">
-                    <label style="display:flex;align-items:center;cursor:pointer;flex:1;min-width:0;margin-right:8px;">
-                        <input type="checkbox" class="boss-chk" data-idx="${idx}" ${getBossEnabledStatus(idx) ? 'checked' : ''} style="margin-right:8px;cursor:pointer;width:15px;height:15px;flex-shrink:0;">
-                        <span style="color:#eee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">[${idx}] ${b.name}</span>
-                    </label>
-                    <select class="boss-tier-select" data-idx="${idx}" style="padding:2px 4px;background:#2b2b2b;color:${tierColor};border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;flex-shrink:0;">
-                        <option value="1" ${tier === 1 ? 'selected' : ''} style="color:#ffca28;">1순위 (최우선)</option>
-                        <option value="2" ${tier === 2 ? 'selected' : ''} style="color:#4fc3f7;">2순위 (차순위)</option>
-                        <option value="3" ${tier === 3 ? 'selected' : ''} style="color:#ccc;">3순위 (일반)</option>
-                    </select>
+                <div style="padding:6px 8px;margin-bottom:4px;background:rgba(255,255,255,0.05);border-radius:4px;font-size:13px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;">
+                        <label style="display:flex;align-items:center;cursor:pointer;flex:1;min-width:0;margin-right:8px;">
+                            <input type="checkbox" class="boss-chk" data-idx="${idx}" ${getBossEnabledStatus(idx) ? 'checked' : ''} style="margin-right:8px;cursor:pointer;width:15px;height:15px;flex-shrink:0;">
+                            <span style="color:#eee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">[${idx}] ${b.name}</span>
+                        </label>
+                        <select class="boss-tier-select" data-idx="${idx}" style="padding:2px 4px;background:#2b2b2b;color:${tierColor};border:1px solid #555;border-radius:4px;font-size:11px;cursor:pointer;flex-shrink:0;">
+                            <option value="1" ${tier === 1 ? 'selected' : ''} style="color:#ffca28;">1순위 (최우선)</option>
+                            <option value="2" ${tier === 2 ? 'selected' : ''} style="color:#4fc3f7;">2순위 (차순위)</option>
+                            <option value="3" ${tier === 3 ? 'selected' : ''} style="color:#ccc;">3순위 (일반)</option>
+                        </select>
+                    </div>
+                    ${scheduleRowHTML}
                 </div>
             `;
         }).join('');
@@ -2244,6 +2305,14 @@
 
         modal.querySelectorAll('.boss-chk').forEach(c => {
             c.onchange = (e) => setBossEnabledStatus(e.target.dataset.idx, e.target.checked);
+        });
+        modal.querySelectorAll('.boss-sched-chk').forEach(chk => {
+            chk.onchange = (e) => {
+                const idx = e.target.dataset.idx;
+                const h = e.target.dataset.hour;
+                setBossScheduleEnabled(idx, h, e.target.checked);
+                console.log(`[정시 시간 설정] [${idx}] ${BOSS_TARGETS[idx]?.name} ${String(h).padStart(2, '0')}:00 ➔ ${e.target.checked ? '출동' : '제외'}`);
+            };
         });
         modal.querySelectorAll('.boss-tier-select').forEach(sel => {
             sel.onchange = (e) => {
@@ -2336,7 +2405,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.28</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.29</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -2364,20 +2433,13 @@
                             선택 ⚙️
                         </button>
                     </div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.1);">
                         <span style="font-size:12px;font-weight:bold;">사냥 시간대:</span>
                         <div style="display:flex;align-items:center;gap:3px;">
                             <select id="start-h" style="padding:2px;background:#333;color:#fff;border:1px solid #555;border-radius:3px;font-size:11px;">${startH}</select>
                             <span style="font-size:11px;">~</span>
                             <select id="end-h" style="padding:2px;background:#333;color:#fff;border:1px solid #555;border-radius:3px;font-size:11px;">${endH}</select>
                         </div>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.1);">
-                        <span style="font-size:11px;color:#ffca28;">↳ 1순위 새벽 제외 (03~06시):</span>
-                        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#eee;cursor:pointer;">
-                            <input type="checkbox" id="skip-dawn-tier1-chk" ${isSkipDawnTier1Boss ? 'checked' : ''} style="margin:0;cursor:pointer;">
-                            <span>건너뛰기</span>
-                        </label>
                     </div>
 
                     <!-- 📦 공통 마을 정비 조건 -->
@@ -2722,11 +2784,6 @@
             bossHuntEndHour = parseInt(e.target.value, 10);
             localStorage.setItem('modak_boss_end_hour', bossHuntEndHour);
         };
-        panel.querySelector('#skip-dawn-tier1-chk').onchange = (e) => {
-            isSkipDawnTier1Boss = e.target.checked;
-            localStorage.setItem('modak_skip_dawn_tier1', isSkipDawnTier1Boss);
-            console.log(`[보스 설정] 1순위 새벽 제외(03~06시): ${isSkipDawnTier1Boss ? 'ON' : 'OFF'}`);
-        };
 
         groundSelectEl.addEventListener('click', () => window.focus());
         groundSelectEl.onchange = (e) => {
@@ -2826,15 +2883,15 @@
             if (joinedRallyBosses.has(bIdx) || currentBossIndex === bIdx) {
                 return;
             }
-            const tier = getBossTier(bIdx);
-            if (tier === 1 && isDawnRestrictedForTier1()) {
-                console.log(`🌙 [새벽 정시 레이드 제외] [${bIdx}] ${bName} (03~06시 스킵 설정 적용)`);
+            if (!isScheduledBossAllowedNow(bIdx)) {
+                console.log(`⏰ [정시 레이드 시간 미체크] [${bIdx}] ${bName} (체크 해제된 출현 시간대이므로 건너뜁니다)`);
                 return;
             }
             console.log(`[출현 감지] [${bIdx}] ${bName}`);
             defeatedBosses.delete(bIdx);
             if (!getBossEnabledStatus(bIdx)) return;
 
+            const tier = getBossTier(bIdx);
             if (!isMasterBotEnabled && tier !== 1) return;
 
             if (tier === 1 || isBossHuntingEnabled) {
@@ -2927,5 +2984,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.28 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.29 로딩 완료!");
 })();
