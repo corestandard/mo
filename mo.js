@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.29
+// @name         모닥 온라인 자동화 v4.31
 // @namespace    http://tampermonkey.net/
-// @version      4.29
-// @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터 자동화
+// @version      4.31
+// @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터(경유지 지원) 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -57,7 +57,6 @@
         const h = Number(hour);
         const saved = localStorage.getItem(`modak_boss_sched_${idx}_${h}`);
         if (saved !== null) return saved === 'true';
-        // 초기 기본값: 새벽(04:00, 05:00)은 해제, 낮/밤(11:00, 12:00, 21:00, 22:00)은 체크
         return h >= 8;
     }
 
@@ -65,10 +64,9 @@
         localStorage.setItem(`modak_boss_sched_${Number(bossIndex)}_${Number(hour)}`, String(enabled));
     }
 
-    // 현재 시각(예고 1분 전 포함 ±15분 범위)에 해당하는 정시 슬롯이 체크되어 있는지 확인
     function isScheduledBossAllowedNow(bossIndex) {
         const hours = SCHEDULED_BOSS_HOURS[Number(bossIndex)];
-        if (!hours) return true; // 정시 레이드 보스가 아니면 시간표 제한 없음
+        if (!hours) return true;
 
         const now = new Date();
         const curTotalMin = now.getHours() * 60 + now.getMinutes();
@@ -77,19 +75,17 @@
         for (const h of hours) {
             const targetMin = h * 60;
             let diff = Math.abs(curTotalMin - targetMin);
-            if (diff > 720) diff = 1440 - diff; // 자정 경계 보정
+            if (diff > 720) diff = 1440 - diff;
             if (diff <= 15) {
                 matchedHour = h;
                 break;
             }
         }
 
-        // 정시 출현(예고 포함 ±15분)이라면 해당 시간 체크박스 여부 반환
         if (matchedHour !== null) {
             return getBossScheduleEnabled(bossIndex, matchedHour);
         }
 
-        // 비정시 이벤트/테스트 감지 시에는 활성화된 시간 슬롯이 1개 이상 있으면 허용
         return hours.some(h => getBossScheduleEnabled(bossIndex, h));
     }
 
@@ -240,7 +236,7 @@
             { to: "왕성", portal: { x: 1159.17, y: 648.42 } }
         ],
         "왕성": [
-            { to: "잿빛 들판", portal: { x: 1169.20, y: 653.01 } }
+            { to: "잿빛 들판", portal: { x: 1169.20, y: 653.01 }, waypoints: [{ x: 1249.24, y: 688.55 }] }
         ]
     };
 
@@ -1710,7 +1706,6 @@
             return;
         }
 
-        // '돌아가기' 버튼으로 복귀했더라도 실제 설정된 기본 사냥터 위치인지 검증
         if (returnedViaRally && !didTownMaintenance) {
             if (isAtSelectedHuntingGround(target)) {
                 await setAutoHunting(true);
@@ -1752,9 +1747,11 @@
 
         await ensureMount(3, token);
 
-        if (target.entryPath) {
-            for (const wp of target.entryPath) {
+        if (target.entryPath && target.entryPath.length > 0) {
+            for (let i = 0; i < target.entryPath.length; i++) {
+                const wp = target.entryPath[i];
                 if (isAborted(token) || bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index))) return;
+                console.log(`  -> [경유지 ${i + 1}/${target.entryPath.length}] (${wp.x}, ${wp.y}) 통과 중...`);
                 await glideToTarget(wp.x, wp.y, 2.8, 2.3, 15, token);
             }
         }
@@ -2332,7 +2329,7 @@
         };
     }
 
-    // 💡 설정 UI (마스터 ON/OFF + 보스/정비/사냥터 그룹 배치)
+    // 💡 설정 UI (마스터 ON/OFF + 보스/정비/사냥터 + 경유지 관리 배치)
     function createSettingsUI() {
         if (document.getElementById('modak-bot-settings-ui')) return;
         const panel = document.createElement('div');
@@ -2405,7 +2402,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.29</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.31</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -2503,7 +2500,7 @@
                         </button>
                     </div>
 
-                    <!-- 🗺️ 기본 사냥터 선택 -->
+                    <!-- 🗺️ 기본 사냥터 선택 및 경유지 설정 -->
                     <div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:8px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
                             <span style="font-size:12px;font-weight:bold;">기본 사냥터 선택:</span>
@@ -2513,13 +2510,28 @@
                         </div>
                         <select id="ground-select" style="width:100%;padding:5px;background:#333;color:#fff;border:1px solid #555;border-radius:4px;font-size:12px;cursor:pointer;margin-bottom:6px;">
                         </select>
-                        <div id="custom-ground-controls" style="display:none;justify-content:flex-end;gap:5px;">
-                            <button id="rename-ground-btn" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid #666;cursor:pointer;background:#37474f;color:#eee;">
-                                이름 수정
-                            </button>
-                            <button id="delete-ground-btn" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid #8e2424;cursor:pointer;background:#5c1a1a;color:#ffcdd2;">
-                                삭제
-                            </button>
+                        <div id="custom-ground-controls" style="display:none;flex-direction:column;gap:5px;">
+                            <div id="ground-waypoint-info" style="font-size:11px;color:#ffd54f;background:rgba(255,213,79,0.08);border:1px solid rgba(255,213,79,0.2);border-radius:4px;padding:3px 6px;">
+                                경유지: 없음
+                            </div>
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                <div style="display:flex;gap:4px;">
+                                    <button id="add-waypoint-btn" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid #ffb300;cursor:pointer;background:#4e342e;color:#ffe082;" title="선택된 사냥터 맵 내에서 성벽을 돌아갈 경유 좌표를 순서대로 추가">
+                                        + 경유지
+                                    </button>
+                                    <button id="clear-waypoint-btn" style="display:none;padding:2px 6px;font-size:11px;border-radius:4px;border:1px solid #666;cursor:pointer;background:#333;color:#bbb;" title="등록된 경유지 모두 삭제">
+                                        초기화
+                                    </button>
+                                </div>
+                                <div style="display:flex;gap:4px;">
+                                    <button id="rename-ground-btn" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid #666;cursor:pointer;background:#37474f;color:#eee;">
+                                        이름 수정
+                                    </button>
+                                    <button id="delete-ground-btn" style="padding:2px 7px;font-size:11px;border-radius:4px;border:1px solid #8e2424;cursor:pointer;background:#5c1a1a;color:#ffcdd2;">
+                                        삭제
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -2571,6 +2583,8 @@
 
         const groundSelectEl = panel.querySelector('#ground-select');
         const customControlsEl = panel.querySelector('#custom-ground-controls');
+        const waypointInfoEl = panel.querySelector('#ground-waypoint-info');
+        const clearWaypointBtnEl = panel.querySelector('#clear-waypoint-btn');
 
         const renderGroundOptions = () => {
             const customs = loadCustomHuntingGrounds();
@@ -2583,14 +2597,28 @@
                 return;
             }
 
-            groundSelectEl.innerHTML = customs.map(g =>
-                `<option value="${g.id}" ${selectedHuntingGround === g.id ? 'selected' : ''}>${g.name}</option>`
-            ).join('');
+            groundSelectEl.innerHTML = customs.map(g => {
+                const wpTag = (g.entryPath && g.entryPath.length > 0) ? ` [경유${g.entryPath.length}]` : '';
+                return `<option value="${g.id}" ${selectedHuntingGround === g.id ? 'selected' : ''}>${g.name}${wpTag}</option>`;
+            }).join('');
 
             if (!customs.some(g => g.id === selectedHuntingGround)) {
                 selectedHuntingGround = customs[0].id;
                 localStorage.setItem('modak_default_ground', selectedHuntingGround);
                 groundSelectEl.value = selectedHuntingGround;
+            }
+
+            const activeTarget = customs.find(g => g.id === selectedHuntingGround);
+            const wps = activeTarget?.entryPath || [];
+            if (wps.length > 0) {
+                const wpText = wps.map((p, idx) => `${idx + 1}차(${p.x}, ${p.y})`).join(' ➔ ');
+                waypointInfoEl.innerText = `경유지(${wps.length}개): ${wpText}`;
+                waypointInfoEl.style.color = '#ffd54f';
+                clearWaypointBtnEl.style.display = 'inline-block';
+            } else {
+                waypointInfoEl.innerText = `경유지: 없음 (직선 이동)`;
+                waypointInfoEl.style.color = '#aaa';
+                clearWaypointBtnEl.style.display = 'none';
             }
 
             customControlsEl.style.display = 'flex';
@@ -2621,7 +2649,8 @@
                 name: finalName,
                 map: mapName,
                 x: rx,
-                y: ry
+                y: ry,
+                entryPath: []
             });
             saveCustomHuntingGrounds(customs);
 
@@ -2629,6 +2658,49 @@
             localStorage.setItem('modak_default_ground', selectedHuntingGround);
             renderGroundOptions();
             console.log(`✅ [커스텀 사냥터 추가] '${finalName}' (${mapName}: ${rx}, ${ry})`);
+        };
+
+        panel.querySelector('#add-waypoint-btn').onclick = () => {
+            const customs = loadCustomHuntingGrounds();
+            const target = customs.find(g => g.id === selectedHuntingGround);
+            if (!target) return;
+
+            const mapName = getCurrentMapName();
+            const pos = getCoords();
+            if (!mapName || !pos) {
+                alert("현재 맵 또는 좌표를 읽을 수 없습니다.");
+                return;
+            }
+
+            if (mapName !== target.map) {
+                alert(`현재 맵('${mapName}')이 선택한 사냥터의 맵('${target.map}')과 다릅니다.\n'${target.map}' 맵 안의 꺾이는 지점으로 이동한 뒤 눌러주세요.`);
+                return;
+            }
+
+            const rx = Number(pos.x.toFixed(2));
+            const ry = Number(pos.y.toFixed(2));
+            if (!Array.isArray(target.entryPath)) target.entryPath = [];
+
+            const nextStep = target.entryPath.length + 1;
+            if (!confirm(`'${target.name}'의 ${nextStep}차 경유지로 현재 좌표를 추가할까요?\n좌표: (${rx}, ${ry})\n\n(이동 순서: 경유지 1 ➔ 2 ... ➔ 최종 사냥터)`)) return;
+
+            target.entryPath.push({ x: rx, y: ry });
+            saveCustomHuntingGrounds(customs);
+            renderGroundOptions();
+            console.log(`🚩 [경유지 추가] '${target.name}' ${nextStep}차 경유지: (${rx}, ${ry})`);
+        };
+
+        panel.querySelector('#clear-waypoint-btn').onclick = () => {
+            const customs = loadCustomHuntingGrounds();
+            const target = customs.find(g => g.id === selectedHuntingGround);
+            if (!target || !target.entryPath || target.entryPath.length === 0) return;
+
+            if (!confirm(`'${target.name}'에 등록된 경유지 ${target.entryPath.length}개를 모두 초기화할까요?`)) return;
+
+            target.entryPath = [];
+            saveCustomHuntingGrounds(customs);
+            renderGroundOptions();
+            console.log(`🧹 [경유지 초기화] '${target.name}' 경유지 삭제 완료`);
         };
 
         panel.querySelector('#rename-ground-btn').onclick = () => {
@@ -2984,5 +3056,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.29 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.31 로딩 완료!");
 })();
