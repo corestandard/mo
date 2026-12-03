@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.20
+// @name         모닥 온라인 자동화 v4.21
 // @namespace    http://tampermonkey.net/
-// @version      4.20
+// @version      4.21
 // @match        https://modakmmo.com/*
 // @grant        none
 // ==/UserScript==
@@ -174,7 +174,7 @@
             { to: "해적의 본거지", portal: { x: 537.99, y: 628.98 }, waypoints: [{ x: 560.44, y: 648.94 }] }
         ],
         "해적의 본거지": [
-            { to: "암초섬", portal: { x: 524.12, y: 626.07 } }
+            { to: "암초섬", portal: { x: 527.86, y: 623.89 } }
         ]
     };
 
@@ -1594,6 +1594,25 @@
         await returnToDefaultHuntingGround();
     }, 15000);
 
+    // 💡 [비정상 정지 복구 워치독] (10초마다 방치된 사망 창 및 유휴 정지 점검)
+    setInterval(async () => {
+        if (document.querySelector('div.death-overlay') && !isHandlingDeath) {
+            console.log("🩺 [워치독 감지] 방치된 사망 창을 발견하여 부활 루틴을 실행합니다.");
+            checkAndHandleDeath();
+            return;
+        }
+        if (!isMasterBotEnabled) return;
+        if (isRunning || isReturning || isHandlingDeath) return;
+
+        if (bossQueue.some(b => !defeatedBosses.has(b.index))) {
+            console.log("🩺 [워치독 감지] 대기 중인 보스 큐가 멈춰 있어 워커를 재가동합니다.");
+            executeBossQueueWorker();
+        } else if (!isAutoHuntingActive()) {
+            console.log("🩺 [워치독 감지] 자동 사냥이 꺼진 유휴 상태가 감지되어 기본 사냥터로 복귀합니다.");
+            await returnToDefaultHuntingGround();
+        }
+    }, 10000);
+
     // 💡 [보스 큐 및 실행 엔진]
     let isRunning = false;
     let currentBossIndex = -1;
@@ -1874,23 +1893,33 @@
         activeWorkerId++;
         simulateKey('Escape');
         isRunning = false;
+        isReturning = false;
 
         const deadBoss = currentBossIndex;
-        if (deadBoss !== -1 && !defeatedBosses.has(deadBoss)) {
+        const deadBossMap = deadBoss !== -1 ? BOSS_TARGETS[deadBoss]?.map : "";
+        const isOnBossMap = deadBossMap && getCurrentMapName().includes(deadBossMap);
+
+        // 보스 맵에 실제로 도착한 상태에서 죽었을 때만 처치 대기 (이동 중 사망은 즉시 부활)
+        if (deadBoss !== -1 && isOnBossMap && !defeatedBosses.has(deadBoss)) {
+            console.log(`💀 [보스전 사망] '${BOSS_TARGETS[deadBoss]?.name}' 처치 완료 시까지 최대 180초 대기합니다.`);
             const start = Date.now();
             while (Date.now() - start < 180000) {
                 await sleep(1500);
                 if (defeatedBosses.has(deadBoss)) break;
             }
+        } else if (deadBoss !== -1) {
+            console.log(`💀 [이동 중 사망] 보스 맵 도착 전 사망 확인 — 즉시 마을로 부활합니다.`);
         }
 
-        const overlay = document.querySelector('div.death-overlay');
-        if (overlay) {
+        // 마을로 돌아가기 버튼 확실히 클릭 (최대 5회 시도)
+        for (let i = 0; i < 5; i++) {
+            const overlay = document.querySelector('div.death-overlay');
+            if (!overlay) break;
             const btn = Array.from(overlay.querySelectorAll('button')).find(b => b.innerText.includes("마을로 돌아가기"));
             if (btn) {
-                await sleep(800);
                 forceClickElement(btn);
             }
+            await sleep(800);
         }
 
         const myToken = ++runToken;
@@ -2073,7 +2102,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.20</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.21</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -2663,5 +2692,5 @@
     window.testBlacksmith = visitBlacksmithAndEnhance;
     window.testStorage = visitStorageAndDeposit;
 
-    console.log("모닥 온라인 자동화 v4.20 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.21 로딩 완료!");
 })();
