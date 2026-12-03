@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.32
+// @name         모닥 온라인 자동화 v4.33
 // @namespace    http://tampermonkey.net/
-// @version      4.32
+// @version      4.33
 // @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터(경유지 지원) 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -229,14 +229,14 @@
             { to: "암초섬", portal: { x: 527.86, y: 623.89 } }
         ],
         "해안 마을": [
-            { to: "잿빛 들판", portal: { x: 1076.07, y: 666.16 } }
+            { to: "잿빛 들판", portal: { x: 1074.61, y: 667.32 } }
         ],
         "잿빛 들판": [
-            { to: "해안 마을", portal: { x: 1081.67, y: 661.09 } },
-            { to: "왕성", portal: { x: 1161.52, y: 647.49 } }
+            { to: "해안 마을", portal: { x: 1085.25, y: 662.46 } },
+            { to: "왕성", portal: { x: 1159.17, y: 648.42 } }
         ],
         "왕성": [
-            { to: "잿빛 들판", portal: { x: 1169.17, y: 651.16 }, waypoints: [{ x: 1249.24, y: 688.55 }] }
+            { to: "잿빛 들판", portal: { x: 1169.20, y: 653.01 }, waypoints: [{ x: 1249.24, y: 688.55 }] }
         ]
     };
 
@@ -323,8 +323,21 @@
         }
     }
 
+    // 💡 [보스 전리품 채팅 로그 판별기] 일반 필드 드롭(.chat-item-tag ... 을(를) 획득했습니다.)과 분리
+    function isBossLootFeedItem(node) {
+        if (!node || !node.classList || !node.classList.contains('is-loot')) return false;
+        const textEl = node.querySelector('.chat-msg-text');
+        if (!textEl) return false;
+
+        const firstChild = textEl.firstElementChild;
+        return (firstChild && firstChild.tagName === 'SPAN' && /^전리품\b/.test(firstChild.textContent.trim())) ||
+               /^전리품\b/.test(textEl.textContent.trim());
+    }
+
     // 💡 [월드 랠리(보스 전투 합류 / 돌아가기) 버튼 제어기]
     function getWorldRallyReturnButton() {
+        if (document.querySelector('div.death-overlay')) return null;
+
         const cards = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card'));
         for (const card of cards) {
             if (card.disabled || card.hasAttribute('disabled')) continue;
@@ -877,13 +890,13 @@
 
         const campOrder = [
             "모닥 마을",
-            "잊혀진 고성 중앙부",
-            "망자의 묘지",
-            "뼈바람 협곡",
-            "붉은숲 피난처",
-            "난파선 해변",
+            "왕성",
             "해안 마을",
-            "왕성"
+            "난파선 해변",
+            "붉은숲 피난처",
+            "뼈바람 협곡",
+            "잊혀진 고성 중앙부",
+            "망자의 묘지"
         ];
 
         let bestStartCamp = null;
@@ -1862,9 +1875,21 @@
     // 💡 [보스 큐 및 실행 엔진]
     let isRunning = false;
     let currentBossIndex = -1;
+    let activeDeathBossIndex = -1;
+    let lastBossLootTimestamp = 0;
     let isHandlingDeath = false;
     const defeatedBosses = new Set();
     const bossQueue = [];
+
+    function markBossDefeated(bossIdx, reason = "") {
+        if (bossIdx === -1 || bossIdx === undefined || bossIdx === null) return;
+        const idx = Number(bossIdx);
+        if (!defeatedBosses.has(idx)) {
+            console.log(`🏆 [보스 처치 확정] [${idx}] ${BOSS_TARGETS[idx]?.name || "보스"} ${reason ? `(${reason})` : ""}`);
+        }
+        defeatedBosses.add(idx);
+        setBossCooldown(idx, 5 * 60 * 1000);
+    }
 
     function getBossEnabledStatus(bossIndex) {
         return localStorage.getItem(`modak_boss_enabled_${bossIndex}`) !== 'false';
@@ -1879,7 +1904,7 @@
         return cur >= bossHuntStartHour || cur < bossHuntEndHour;
     }
 
-    // 💡 패치 대응: 채팅 '처치되었습니다' 및 전리품창 없이 월드 랠리 UI 상태 변화로 처치 완료 판정
+    // 💡 패치 대응: 보스 '전리품 ' 채팅 로그 + 월드 랠리 UI 상태 변화로 처치 완료 판정
     async function huntBossAndLoot(timeoutSec = 300, token = runToken) {
         await setAutoHunting(true);
         const startTime = Date.now();
@@ -1891,10 +1916,13 @@
             await sleep(500);
             if (token !== runToken || isHandlingDeath || document.querySelector('div.death-overlay')) return "dead";
 
+            if (defeatedBosses.has(currentBossIndex)) {
+                await randomSleep(500, 800);
+                return true;
+            }
+
             if (getWorldRallyReturnButton()) {
-                console.log(`  -> [보스 처치 완료] '${targetInfo?.name}' — '돌아가기' 버튼 활성화 감지!`);
-                defeatedBosses.add(currentBossIndex);
-                setBossCooldown(currentBossIndex, 5 * 60 * 1000);
+                markBossDefeated(currentBossIndex, "'돌아가기' 버튼 활성화");
                 await randomSleep(500, 800);
                 return true;
             }
@@ -1906,9 +1934,7 @@
             } else if (sawActiveRallyCard && Date.now() - startTime > 75000) {
                 missingCardStreak++;
                 if (missingCardStreak >= 4) {
-                    console.log(`  -> [보스 처치 완료] '${targetInfo?.name}' — 월드 랠리 카드 종료 감지!`);
-                    defeatedBosses.add(currentBossIndex);
-                    setBossCooldown(currentBossIndex, 5 * 60 * 1000);
+                    markBossDefeated(currentBossIndex, "월드 랠리 카드 종료");
                     return true;
                 }
             }
@@ -1918,11 +1944,6 @@
                 bossQueue.some(b => getBossTier(b.index) < curTier && !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index))) {
                 console.log(`  -> [긴급 탈출] 상위 우선순위 보스 출현으로 현재 보스(${curTier}순위) 취소`);
                 return "urgent_switch";
-            }
-
-            if (defeatedBosses.has(currentBossIndex)) {
-                setBossCooldown(currentBossIndex, 5 * 60 * 1000);
-                return "defeated";
             }
         }
 
@@ -2165,23 +2186,46 @@
         isChainedRallyJump = false;
 
         const deadBoss = currentBossIndex;
+        activeDeathBossIndex = deadBoss;
         const deadBossInfo = deadBoss !== -1 ? BOSS_TARGETS[deadBoss] : null;
         const isOnBossMap = deadBossInfo?.map && getCurrentMapName().includes(deadBossInfo.map);
+        const deathWaitStart = Date.now();
 
         if (deadBoss !== -1 && isOnBossMap && !defeatedBosses.has(deadBoss)) {
-            console.log(`💀 [보스전 사망] '${deadBossInfo.name}' 처치 완료('돌아가기' 활성 또는 랠리 종료) 시까지 최대 180초 대기합니다.`);
+            console.log(`💀 [보스전 사망] '${deadBossInfo.name}' 처치/전리품('전리품 ' 메시지 또는 랠리 종료) 시까지 최대 180초 대기합니다.`);
             const start = Date.now();
             while (Date.now() - start < 180000) {
-                await sleep(1500);
-                if (defeatedBosses.has(deadBoss) || getWorldRallyReturnButton() || !getWorldRallyJoinButton(deadBossInfo.name)) {
-                    defeatedBosses.add(deadBoss);
-                    setBossCooldown(deadBoss, 5 * 60 * 1000);
+                await sleep(1000);
+                if (defeatedBosses.has(deadBoss)) {
+                    await sleep(1200);
+                    break;
+                }
+                const returnCard = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card')).find(
+                    card => (card.querySelector('.world-rally-caption strong')?.innerText.trim() || "").includes("돌아가기")
+                );
+                if (returnCard) {
+                    markBossDefeated(deadBoss, "사망 중 '돌아가기' 카드 전환");
+                    await sleep(1200);
+                    break;
+                }
+                const joinCard = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card')).find(
+                    card => {
+                        const lbl = card.querySelector('.world-rally-join-label');
+                        const cap = card.querySelector('.world-rally-caption strong')?.innerText.trim() || "";
+                        return lbl && lbl.innerText.includes("전투 합류") && cap.includes(deadBossInfo.name);
+                    }
+                );
+                if (!joinCard && Date.now() - start > 15000) {
+                    markBossDefeated(deadBoss, "사망 중 랠리 카드 종료");
+                    await sleep(1000);
                     break;
                 }
             }
         } else if (deadBoss !== -1) {
             console.log(`💀 [이동 중 사망] 보스 맵 도착 전 사망 확인 — 즉시 마을로 부활합니다.`);
         }
+
+        activeDeathBossIndex = -1;
 
         for (let i = 0; i < 5; i++) {
             const overlay = document.querySelector('div.death-overlay');
@@ -2212,8 +2256,14 @@
         isHandlingDeath = false;
         currentBossIndex = -1;
 
-        if (bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index) && (isMasterBotEnabled || getBossTier(b.index) === 1))) {
+        const hasPendingBoss = bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index) && (isMasterBotEnabled || getBossTier(b.index) === 1));
+        const recentLoot = lastBossLootTimestamp > deathWaitStart;
+
+        if (hasPendingBoss) {
             executeBossQueueWorker();
+        } else if (isMasterBotEnabled && (recentLoot || deadBoss === -1 || defeatedBosses.has(deadBoss))) {
+            console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
+            await returnToDefaultHuntingGround();
         } else if (isMasterBotEnabled) {
             console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
             await returnToDefaultHuntingGround();
@@ -2409,7 +2459,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.32</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.33</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -2917,7 +2967,7 @@
         setInterval(updateMaintTimerUI, 1000);
     }
 
-    // 💡 채팅 감시 (월드 이벤트 보스 출현 예고 + 가방 가득 참 시스템 메시지 감지)
+    // 💡 채팅 감시 (월드 이벤트 보스 출현 예고 + 보스 '전리품 ' 로그 + 가방 가득 참 시스템 메시지 감지)
     const processedMessages = new Set();
     function handleChatFeedItem(node) {
         const textEl = node.querySelector('.chat-msg-text');
@@ -2932,6 +2982,18 @@
         if (processedMessages.size > 500) {
             const firstKey = processedMessages.values().next().value;
             processedMessages.delete(firstKey);
+        }
+
+        if (isBossLootFeedItem(node)) {
+            const activeIdx = activeDeathBossIndex !== -1 ? activeDeathBossIndex : currentBossIndex;
+            if (activeIdx !== -1 || isHandlingDeath) {
+                lastBossLootTimestamp = Date.now();
+                console.log(`🎁 [보스 전리품 감지] "${text}"`);
+                if (activeIdx !== -1) {
+                    markBossDefeated(activeIdx, "채팅 '전리품 ' 메시지 감지");
+                }
+            }
+            return;
         }
 
         if (node.classList.contains('is-system') && text.includes("보관 공간이 부족해 아이템을 획득하지 못했습니다")) {
@@ -2986,10 +3048,10 @@
         for (const m of mutations) {
             for (const n of m.addedNodes) {
                 if (n.nodeType === 1) {
-                    if (n.classList && (n.classList.contains('is-world_event') || n.classList.contains('is-system'))) {
+                    if (n.classList && (n.classList.contains('is-world_event') || n.classList.contains('is-system') || n.classList.contains('is-loot'))) {
                         handleChatFeedItem(n);
                     } else {
-                        n.querySelectorAll?.('.chat-feed-item.is-world_event, .chat-feed-item.is-system')?.forEach(handleChatFeedItem);
+                        n.querySelectorAll?.('.chat-feed-item.is-world_event, .chat-feed-item.is-system, .chat-feed-item.is-loot')?.forEach(handleChatFeedItem);
                     }
                 }
             }
@@ -3012,6 +3074,7 @@
         isOnRallyTrip = false;
         isChainedRallyJump = false;
         currentBossIndex = -1;
+        activeDeathBossIndex = -1;
         isRunning = false;
         isReturning = false;
         await setAutoHunting(false);
@@ -3063,5 +3126,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.32 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.33 로딩 완료!");
 })();
