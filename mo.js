@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.31
+// @name         모닥 온라인 자동화 v4.32
 // @namespace    http://tampermonkey.net/
-// @version      4.31
+// @version      4.32
 // @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터(경유지 지원) 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -229,14 +229,14 @@
             { to: "암초섬", portal: { x: 527.86, y: 623.89 } }
         ],
         "해안 마을": [
-            { to: "잿빛 들판", portal: { x: 1074.61, y: 667.32 } }
+            { to: "잿빛 들판", portal: { x: 1076.07, y: 666.16 } }
         ],
         "잿빛 들판": [
-            { to: "해안 마을", portal: { x: 1085.25, y: 662.46 } },
-            { to: "왕성", portal: { x: 1159.17, y: 648.42 } }
+            { to: "해안 마을", portal: { x: 1081.67, y: 661.09 } },
+            { to: "왕성", portal: { x: 1161.52, y: 647.49 } }
         ],
         "왕성": [
-            { to: "잿빛 들판", portal: { x: 1169.20, y: 653.01 }, waypoints: [{ x: 1249.24, y: 688.55 }] }
+            { to: "잿빛 들판", portal: { x: 1169.17, y: 651.16 }, waypoints: [{ x: 1249.24, y: 688.55 }] }
         ]
     };
 
@@ -753,8 +753,7 @@
             const arrived = await glideToTarget(camp.x, camp.y, rx, ry, 12, token);
             if (isAborted(token)) return false;
             if (!arrived) {
-                console.warn(`  -> [모닥불 중단] ${curMap} 모닥불 좌표에 도달하지 못했습니다.`);
-                return false;
+                console.warn(`  -> [모닥불 근접 확인] ${curMap} 모닥불 주변에서 F키 메뉴 확인을 시도합니다.`);
             }
             await sleep(120);
 
@@ -767,6 +766,9 @@
             } else if (res === "wrong_npc") {
                 console.log(`  -> [모닥불 재시도 ${attempt}/4] 정중앙 좌표로 미세 조정 후 재시도합니다.`);
                 await sleep(150);
+            } else if (!arrived && attempt >= 2) {
+                console.warn(`  -> [모닥불 중단] ${curMap} 모닥불 좌표에 도달하지 못했습니다.`);
+                return false;
             } else {
                 await closeStorageAndWrongPanels();
                 simulateKey('Escape');
@@ -2197,7 +2199,12 @@
             await smartReturnTown(myToken);
         }
 
-        await sleep(800);
+        const settleStart = Date.now();
+        while (Date.now() - settleStart < 2500) {
+            if (getCoords()) break;
+            await sleep(150);
+        }
+        await sleep(600);
         await ensureLootPanelClosed(3000);
         await closeStorageAndWrongPanels();
         simulateKey('Escape');
@@ -2402,7 +2409,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.31</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.32</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3056,5 +3063,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.31 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.32 로딩 완료!");
 })();
