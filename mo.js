@@ -2,7 +2,10 @@
 // @name         모닥 온라인 자동화 v4.28
 // @namespace    http://tampermonkey.net/
 // @version      4.28
+// @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터 자동화
 // @match        https://modakmmo.com/*
+// @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
+// @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @grant        none
 // ==/UserScript==
 
