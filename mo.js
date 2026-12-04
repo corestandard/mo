@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.34
+// @name         모닥 온라인 자동화 v4.35
 // @namespace    http://tampermonkey.net/
-// @version      4.34
+// @version      4.35
 // @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터(경유지 지원) 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -1869,6 +1869,8 @@
     }
 
     setInterval(async () => {
+        lastRallyScanBoss = "";
+        lastRallyScanTime = 0;
         scanWorldRallyJoinSlot();
 
         if (document.querySelector('div.death-overlay') && !isHandlingDeath) {
@@ -2516,7 +2518,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.34</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.35</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3032,7 +3034,8 @@
         if (!textEl) return;
 
         const text = textEl.innerText.trim();
-        const id = (timeEl ? timeEl.getAttribute('datetime') : '') + '_' + text;
+        const msgSeq = Array.from(document.querySelectorAll('.chat-feed-item')).indexOf(node);
+        const id = (timeEl ? timeEl.getAttribute('datetime') : '') + '_' + msgSeq + '_' + text;
         if (processedMessages.has(id)) return;
         processedMessages.add(id);
 
@@ -3184,5 +3187,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.34 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.35 로딩 완료!");
 })();
