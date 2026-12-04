@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.36
+// @name         모닥 온라인 자동화 v4.38
 // @namespace    http://tampermonkey.net/
-// @version      4.36
-// @description  모닥 온라인 보스 랠리 합류, 연쇄 텔레포트 방지, 마을 정비 및 기본 사냥터(경유지 지원) 자동화
+// @version      4.38
+// @description  모닥 온라인 보스 랠리(전투 참여) 합류, 연쇄 텔레포트 방지, 겨울맵/신규 캠프파이어 좌표 및 기본 사냥터 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -12,21 +12,21 @@
 (function() {
     'use strict';
 
-    // 💡 [전체 캠프파이어 좌표]
+    // 💡 [전체 캠프파이어 좌표 - 최신 맵 기준 갱신]
     const CAMPFIRES = {
-        "모닥 마을": { x: 73.00, y: 194.70, wpIndex: 0 },
-        "망자의 묘지": { x: 508.00, y: 280.75, wpIndex: 1 },
-        "잊혀진 고성 중앙부": { x: 756.00, y: 107.25, wpIndex: 2 },
-        "뼈바람 협곡": { x: 33.00, y: 432.67, wpIndex: 3 },
-        "붉은숲 피난처": { x: -4.50, y: 605.75, wpIndex: 4 },
-        "난파선 해변": { x: 757.52, y: 591.09, wpIndex: 5 },
-        "해안 마을": { x: 980.50, y: 678.00, wpIndex: 6 },
-        "왕성": { x: 1295.50, y: 673.00, wpIndex: 7 }
+        "모닥 마을": { x: 163.33, y: 257.90, wpIndex: 0 },
+        "망자의 묘지": { x: 579.00, y: 338.75, wpIndex: 1 },
+        "잊혀진 고성 중앙부": { x: 819.00, y: 171.25, wpIndex: 2 },
+        "뼈바람 협곡": { x: 126.50, y: 472.42, wpIndex: 3 },
+        "붉은숲 피난처": { x: 64.00, y: 646.25, wpIndex: 4 },
+        "난파선 해변": { x: 829.00, y: 645.00, wpIndex: 5 },
+        "해안 마을": { x: 1051.50, y: 731.25, wpIndex: 6 },
+        "왕성": { x: 1366.50, y: 726.25, wpIndex: 7 }
     };
 
-    const TOWN_SHOP = { x: 32.53, y: 181.21 };
-    const TOWN_BLACKSMITH = { x: 43.22, y: 204.41 };
-    const TOWN_STORAGE = { x: 62.98, y: 201.22 };
+    const TOWN_SHOP = { x: 124.48, y: 242.87 };
+    const TOWN_BLACKSMITH = { x: 136.02, y: 266.42 };
+    const TOWN_STORAGE = { x: 159.98, y: 262.67 };
 
     // 💡 [보스 목록 및 출현 맵]
     const BOSS_TARGETS = {
@@ -334,7 +334,11 @@
                /^전리품\b/.test(textEl.textContent.trim());
     }
 
-    // 💡 [월드 랠리(보스 전투 합류 / 돌아가기) 버튼 제어기]
+    // 💡 [월드 랠리(보스 전투 참여 / 돌아가기) 버튼 제어기]
+    function isRallyJoinLabelText(text) {
+        return text.includes("전투 참여") || text.includes("전투 합류");
+    }
+
     function getWorldRallyReturnButton() {
         if (document.querySelector('div.death-overlay')) return null;
 
@@ -352,11 +356,15 @@
     function getWorldRallyJoinButton(bossName = "") {
         const cards = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card'));
         for (const card of cards) {
-            if (card.disabled || card.hasAttribute('disabled')) continue;
+            if (card.disabled || card.hasAttribute('disabled') || card.getAttribute('aria-disabled') === 'true') continue;
             const joinLabel = card.querySelector('.world-rally-join-label');
+            const labelText = (joinLabel ? joinLabel.innerText : card.innerText || "").trim();
             const caption = card.querySelector('.world-rally-caption strong')?.innerText.trim() || "";
             if (caption === "돌아가기" || caption.includes("돌아가기")) continue;
-            if (!joinLabel || !joinLabel.innerText.includes("전투 합류")) continue;
+
+            const isJoinCard = card.classList.contains('is-join') || isRallyJoinLabelText(labelText);
+            if (!isJoinCard) continue;
+
             if (!bossName || caption.includes(bossName)) {
                 return { button: card, bossName: caption };
             }
@@ -371,7 +379,7 @@
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return false;
         if (joinedRallyBosses.has(bossIndex)) return true;
 
-        // 채팅 [출현 감지] 후 월드 랠리 '전투 합류' 버튼이 활성화될 때까지 최대 8초 대기
+        // 채팅 [출현 감지] 후 월드 랠리 '전투 참여' 버튼이 활성화될 때까지 최대 8초 대기
         let rally = null;
         const appearWaitStart = Date.now();
         while (Date.now() - appearWaitStart < 8000) {
@@ -390,7 +398,7 @@
             if (!rally) return false;
 
             const beforePos = getCoords();
-            console.log(`⚡ [월드 랠리 합류] '${targetInfo.name}' 전투 합류 버튼 클릭 (${attempt}/3)`);
+            console.log(`⚡ [월드 랠리 합류] '${targetInfo.name}' 전투 참여 버튼 클릭 (${attempt}/3)`);
             await ensureLootPanelClosed(1000);
             await closeStorageAndWrongPanels();
             forceClickElement(rally.button);
@@ -479,6 +487,16 @@
 
         const svg = document.querySelector('svg.hud-minimap-image');
         if (!svg) return null;
+
+        const playerDot = svg.querySelector('circle.map-player-dot');
+        if (playerDot) {
+            const cx = parseFloat(playerDot.getAttribute('cx'));
+            const cy = parseFloat(playerDot.getAttribute('cy'));
+            if (!Number.isNaN(cx) && !Number.isNaN(cy)) {
+                return { x: cx, y: cy };
+            }
+        }
+
         const viewBox = svg.getAttribute('viewBox');
         if (!viewBox) return null;
         const [vx, vy, vw, vh] = viewBox.split(' ').map(Number);
@@ -579,7 +597,7 @@
                     const lateRally = getWorldRallyJoinButton(BOSS_TARGETS[watchBossIdx]?.name || "");
                     if (lateRally) {
                         stopAll();
-                        console.log(`⚡ [이동 중 랠리 버튼 활성화] 도보/워프 이동을 즉시 중단하고 '전투 합류'로 전환합니다!`);
+                        console.log(`⚡ [이동 중 랠리 버튼 활성화] 도보/워프 이동을 즉시 중단하고 '전투 참여'로 전환합니다!`);
                         return "rally_ready";
                     }
                 }
@@ -1832,7 +1850,7 @@
         await returnToDefaultHuntingGround();
     }, 15000);
 
-    // 💡 [월드 랠리 '전투 합류' 버튼 실시간 스캔 + 비정상 정지 복구 워치독]
+    // 💡 [월드 랠리 '전투 참여' 버튼 실시간 스캔 + 비정상 정지 복구 워치독]
     let lastRallyScanBoss = "";
     let lastRallyScanTime = 0;
 
@@ -1862,7 +1880,7 @@
         if (!isMasterBotEnabled && tier !== 1) return;
 
         if (tier === 1 || isBossHuntingEnabled) {
-            console.log(`📢 [월드 랠리 버튼 감지] [${bIdx}] ${bName} (출현 1분 전 예고 / 합류 대기열 등록)`);
+            console.log(`📢 [월드 랠리 버튼 감지] [${bIdx}] ${bName} (전투 참여 / 합류 대기열 등록)`);
             const reactionDelay = Math.floor(Math.random() * 251) + 600;
             setTimeout(() => enqueueBossTask(bIdx, bName), reactionDelay);
         }
@@ -2139,7 +2157,7 @@
 
                 currentBossIndex = -1;
 
-                // 💡 1번 보스 종료 후 '돌아가기' 버튼이 떠 있으면 먼저 눌러서 슬롯을 비워야 2번 보스 '전투 합류' 버튼이 활성화됨
+                // 💡 1번 보스 종료 후 '돌아가기' 버튼이 떠 있으면 먼저 눌러서 슬롯을 비워야 2번 보스 '전투 참여' 버튼이 활성화됨
                 if (getWorldRallyReturnButton()) {
                     await tryReturnViaRally(myToken);
                     await randomSleep(400, 700);
@@ -2257,8 +2275,9 @@
                 const joinCard = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card')).find(
                     card => {
                         const lbl = card.querySelector('.world-rally-join-label');
+                        const lblText = (lbl ? lbl.innerText : card.innerText || "").trim();
                         const cap = card.querySelector('.world-rally-caption strong')?.innerText.trim() || "";
-                        return lbl && lbl.innerText.includes("전투 합류") && cap.includes(deadBossInfo.name);
+                        return (card.classList.contains('is-join') || isRallyJoinLabelText(lblText)) && cap.includes(deadBossInfo.name);
                     }
                 );
                 if (!joinCard && Date.now() - start > 15000) {
@@ -2519,7 +2538,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.36</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.38</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3188,5 +3207,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.36 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.38 로딩 완료!");
 })();
