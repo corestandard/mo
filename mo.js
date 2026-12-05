@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.44
+// @name         모닥 온라인 자동화 v4.45
 // @namespace    http://tampermonkey.net/
-// @version      4.44
-// @description  모닥 온라인 보스 재출현 시 이전 회차 처치 완료 스킵 방지, 왕성->잿빛 들판 포탈·경유지 보정, 랠리 후 자동 사냥 유지 자동화
+// @version      4.45
+// @description  모닥 온라인 마을·포탈·보스 좌표 반영, 포탈/캠프파이어 미세 이동 재시도 및 랠리 후 자동 사냥 유지 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -14,7 +14,7 @@
 
     // 💡 [전체 캠프파이어 좌표 - 최신 맵 기준 갱신]
     const CAMPFIRES = {
-        "모닥 마을": { x: 163.33, y: 257.90, wpIndex: 0 },
+        "모닥 마을": { x: 167.81, y: 256.69, wpIndex: 0 },
         "망자의 묘지": { x: 579.00, y: 338.75, wpIndex: 1 },
         "잊혀진 고성 중앙부": { x: 819.00, y: 171.25, wpIndex: 2 },
         "뼈바람 협곡": { x: 126.50, y: 472.42, wpIndex: 3 },
@@ -25,9 +25,9 @@
         "왕성": { x: 1366.50, y: 726.25, wpIndex: 8 }
     };
 
-    const TOWN_SHOP = { x: 124.48, y: 242.87 };
-    const TOWN_BLACKSMITH = { x: 136.02, y: 266.42 };
-    const TOWN_STORAGE = { x: 159.98, y: 262.67 };
+    const TOWN_SHOP = { x: 121.51, y: 243.05 };
+    const TOWN_BLACKSMITH = { x: 133.39, y: 268.21 };
+    const TOWN_STORAGE = { x: 156.55, y: 263.31 };
 
     // 💡 [보스 목록 및 출현 맵 - 최신 좌표 반영]
     const BOSS_TARGETS = {
@@ -807,6 +807,7 @@
         return "none";
     }
 
+    // 💡 캠프파이어 상호작용 (미세 이동 재시도 + 실패 시 1회 추가 재시도)
     async function interactWithLocalCampfire(token = runToken) {
         if (isAborted(token)) return false;
         const curMap = getCurrentMapName();
@@ -818,37 +819,58 @@
         await closeStorageAndWrongPanels();
         await ensureMount(3, token);
 
-        for (let attempt = 1; attempt <= 4; attempt++) {
-            if (isAborted(token)) return false;
+        const fireOffsets = [
+            { dx: 0, dy: 0 },
+            { dx: 1.2, dy: 0 },
+            { dx: -1.2, dy: 0 },
+            { dx: 0, dy: 1.2 },
+            { dx: 0, dy: -1.2 },
+            { dx: 1.5, dy: 1.2 }
+        ];
 
-            const rx = attempt === 1 ? 2.2 : 1.4;
-            const ry = attempt === 1 ? 1.8 : 1.2;
+        for (let round = 1; round <= 2; round++) {
+            for (let attempt = 1; attempt <= 5; attempt++) {
+                if (isAborted(token)) return false;
 
-            const arrived = await glideToTarget(camp.x, camp.y, rx, ry, 12, token);
-            if (isAborted(token)) return false;
-            if (!arrived) {
-                console.warn(`  -> [모닥불 근접 확인] ${curMap} 모닥불 주변에서 F키 메뉴 확인을 시도합니다.`);
+                const off = fireOffsets[(attempt - 1 + (round - 1) * 2) % fireOffsets.length];
+                const goalX = camp.x + off.dx;
+                const goalY = camp.y + off.dy;
+                const rx = attempt === 1 && round === 1 ? 2.2 : 1.1;
+                const ry = attempt === 1 && round === 1 ? 1.8 : 1.0;
+
+                const arrived = await glideToTarget(goalX, goalY, rx, ry, 12, token);
+                if (isAborted(token)) return false;
+                if (!arrived) {
+                    console.warn(`  -> [모닥불 근접 확인] ${curMap} 모닥불 주변에서 F키 메뉴 확인을 시도합니다.`);
+                }
+                await sleep(120);
+
+                simulateKey('f');
+                const res = await checkWaypointMenu(2000);
+
+                if (res === "campfire") {
+                    console.log(`🎉 [모닥불 열림] ${curMap} 웨이포인트 메뉴 오픈 성공`);
+                    return true;
+                } else if (res === "wrong_npc") {
+                    console.log(`  -> [모닥불 재시도 ${round}-${attempt}] 미세 이동 (${off.dx >= 0 ? '+' : ''}${off.dx}, ${off.dy >= 0 ? '+' : ''}${off.dy}) 후 재시도합니다.`);
+                    await sleep(150);
+                } else {
+                    await closeStorageAndWrongPanels();
+                    simulateKey('Escape');
+                    await sleep(220);
+                    console.log(`  -> [모닥불 미세 재시도 ${round}-${attempt}] (${off.dx >= 0 ? '+' : ''}${off.dx}, ${off.dy >= 0 ? '+' : ''}${off.dy}) 위치에서 F키 재시도`);
+                }
             }
-            await sleep(120);
 
-            simulateKey('f');
-            const res = await checkWaypointMenu(2000);
-
-            if (res === "campfire") {
-                console.log(`🎉 [모닥불 열림] ${curMap} 웨이포인트 메뉴 오픈 성공`);
-                return true;
-            } else if (res === "wrong_npc") {
-                console.log(`  -> [모닥불 재시도 ${attempt}/4] 정중앙 좌표로 미세 조정 후 재시도합니다.`);
-                await sleep(150);
-            } else if (!arrived && attempt >= 2) {
-                console.warn(`  -> [모닥불 중단] ${curMap} 모닥불 좌표에 도달하지 못했습니다.`);
-                return false;
-            } else {
+            if (round === 1) {
+                console.warn(`  -> [모닥불 1차 실패] ${curMap} 창 정리 후 캠프파이어 상호작용을 1회 추가 재시도합니다.`);
                 await closeStorageAndWrongPanels();
                 simulateKey('Escape');
-                await sleep(250);
+                await sleep(300);
             }
         }
+
+        console.warn(`  -> [모닥불 중단] ${curMap} 캠프파이어 상호작용에 최종 실패했습니다.`);
         return false;
     }
 
@@ -875,6 +897,7 @@
         return null;
     }
 
+    // 💡 포탈 이동 (경유지 선행 통과 후 포탈 도착 및 F키 실패 시 미세 이동 재시도)
     async function traversePortalStep(step, token = runToken, watchBossIdx = -1) {
         if (isAborted(token, watchBossIdx)) return false;
 
@@ -888,17 +911,31 @@
             }
         }
 
+        const microOffsets = [
+            { dx: 0, dy: 0 },
+            { dx: 1.2, dy: 0 },
+            { dx: -1.2, dy: 0 },
+            { dx: 0, dy: 1.2 },
+            { dx: 0, dy: -1.2 },
+            { dx: 1.5, dy: 1.2 },
+            { dx: -1.5, dy: -1.2 },
+            { dx: 1.5, dy: -1.2 }
+        ];
+
         let unreachableStreak = 0;
 
         for (let attempt = 1; attempt <= 8; attempt++) {
             if (isAborted(token, watchBossIdx)) return false;
             if (getCurrentMapName().includes(step.to)) return true;
 
-            const rx = attempt === 1 ? 1.8 : 1.2;
-            const ry = attempt === 1 ? 1.6 : 1.2;
+            const off = microOffsets[(attempt - 1) % microOffsets.length];
+            const goalX = step.portal.x + off.dx;
+            const goalY = step.portal.y + off.dy;
+            const rx = attempt === 1 ? 1.8 : 1.1;
+            const ry = attempt === 1 ? 1.6 : 1.0;
 
             await ensureMount(3, token);
-            const arrived = await glideToTarget(step.portal.x, step.portal.y, rx, ry, 10, token, watchBossIdx);
+            const arrived = await glideToTarget(goalX, goalY, rx, ry, 10, token, watchBossIdx);
             if (isAborted(token, watchBossIdx)) return false;
             if (arrived === "rally_ready") return "rally_ready";
 
@@ -911,13 +948,13 @@
                 continue;
             }
             unreachableStreak = 0;
-            await sleep(60);
+            await sleep(80);
 
             if (document.querySelector('section.loot-panel')) {
                 await ensureLootPanelClosed(600);
             }
 
-            simulateKey('f', 100);
+            simulateKey('f', 110);
 
             const waitStart = Date.now();
             while (Date.now() - waitStart < 1500) {
@@ -929,7 +966,7 @@
                 await sleep(100);
             }
 
-            console.log(`  -> [포탈 재시도 ${attempt}/8] '${step.to}' 포탈 정중앙 재이동 후 다시 진입합니다.`);
+            console.log(`  -> [포탈 재시도 ${attempt}/8] '${step.to}' 포탈 미세 이동 (${off.dx >= 0 ? '+' : ''}${off.dx}, ${off.dy >= 0 ? '+' : ''}${off.dy}) 후 F키 재시도`);
         }
 
         return false;
@@ -1804,7 +1841,7 @@
         }
 
         if (!mapOk || isAborted(token)) {
-            if (!isAborted(token)) console.log("  -> [실패] 사냥터 맵 최종 진입 실패");
+            if (!isAborted(token)) console.warn("  -> [실패] 사냥터 맵 최종 진입 실패");
             return;
         }
 
@@ -2607,7 +2644,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.44</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.45</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3300,5 +3337,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.44 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.45 로딩 완료!");
 })();
