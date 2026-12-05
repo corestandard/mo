@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.41
+// @name         모닥 온라인 자동화 v4.42
 // @namespace    http://tampermonkey.net/
-// @version      4.41
-// @description  모닥 온라인 보스 랠리(전투 참여/돌아가기) 후 자동 사냥 유지, 연쇄 텔레포트 방지, 겨울맵/신규 캠프파이어 좌표 및 감지 진단 로그 자동화
+// @version      4.42
+// @description  모닥 온라인 최신 맵/포탈/보스 좌표 반영, 랠리(전투 참여/돌아가기) 후 자동 사냥 유지 및 감지 진단 로그 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -19,31 +19,32 @@
         "잊혀진 고성 중앙부": { x: 819.00, y: 171.25, wpIndex: 2 },
         "뼈바람 협곡": { x: 126.50, y: 472.42, wpIndex: 3 },
         "붉은숲 피난처": { x: 64.00, y: 646.25, wpIndex: 4 },
-        "난파선 해변": { x: 829.00, y: 645.00, wpIndex: 5 },
-        "해안 마을": { x: 1051.50, y: 731.25, wpIndex: 6 },
-        "왕성": { x: 1366.50, y: 726.25, wpIndex: 7 }
+        "고요한 숲길": { x: 251.50, y: 710.00, wpIndex: 5 },
+        "난파선 해변": { x: 829.00, y: 645.00, wpIndex: 6 },
+        "해안 마을": { x: 1051.50, y: 731.25, wpIndex: 7 },
+        "왕성": { x: 1366.50, y: 726.25, wpIndex: 8 }
     };
 
     const TOWN_SHOP = { x: 124.48, y: 242.87 };
     const TOWN_BLACKSMITH = { x: 136.02, y: 266.42 };
     const TOWN_STORAGE = { x: 159.98, y: 262.67 };
 
-    // 💡 [보스 목록 및 출현 맵]
+    // 💡 [보스 목록 및 출현 맵 - 최신 좌표 반영]
     const BOSS_TARGETS = {
-        0: { map: "망국의 기록보관소", x: 637.19, y: 59.93, name: "악몽의 집합체" },
-        1: { map: "망국의 병기창", entryPath: [{ x: 829.33, y: 167.58 }], x: 894.08, y: 179.42, name: "망국의 마도병기" },
-        2: { map: "잊혀진 고성 입구", x: 631.97, y: 122.18, name: "망령 공성대장" },
-        3: { map: "망자의 묘지", x: 507.54, y: 193.27, name: "공허의 해골마도사" },
-        4: { map: "평원", x: 271.29, y: 258.51, name: "고대 점액군주" },
-        5: { map: "황야", x: 382.67, y: 335.82, name: "태양가시 거수" },
-        6: { map: "그늘숲", x: -2.06, y: 324.96, name: "스컬 워로드" },
-        7: { map: "협곡 진입로", x: -28.04, y: 400.46, name: "뼈바람 포식자" },
-        8: { map: "수호자의 안식처", x: 45.31, y: 557.36, name: "뒤틀린 태초목" },
-        9: { map: "붉은숲 피난처", x: -70.86, y: 618.30, name: "붉은송곳니 우두머리" },
-        10: { map: "고요한 숲길", x: 127.50, y: 682.48, name: "숲길의 두 사슴" },
-        11: { map: "암초섬", x: 560.44, y: 648.94, name: "파도파괴자" },
-        12: { map: "해적의 본거지", x: 488.66, y: 577.95, name: "선장 큐알" },
-        13: { map: "잿빛 들판", x: 1159.17, y: 648.42, name: "철갑 채굴기" }
+        0: { map: "망국의 기록보관소", x: 720.63, y: 120.37, name: "악몽의 집합체" },
+        1: { map: "망국의 병기창", entryPath: [{ x: 842.97, y: 248.57 }], x: 927.39, y: 254.21, name: "망국의 마도병기" },
+        2: { map: "잊혀진 고성 입구", x: 697.85, y: 186.39, name: "망령 공성대장" },
+        3: { map: "망자의 묘지", x: 578.88, y: 249.15, name: "공허의 해골마도사" },
+        4: { map: "평원", x: 370.97, y: 318.19, name: "고대 점액군주" },
+        5: { map: "황야", x: 459.12, y: 391.85, name: "태양가시 거수" },
+        6: { map: "그늘숲", x: 89.69, y: 380.29, name: "스컬 워로드" },
+        7: { map: "협곡 진입로", x: 74.74, y: 443.19, name: "뼈바람 포식자" },
+        8: { map: "수호자의 안식처", x: 110.37, y: 605.32, name: "뒤틀린 태초목" },
+        9: { map: "붉은숲 피난처", x: -0.09, y: 660.75, name: "붉은송곳니 우두머리" },
+        10: { map: "고요한 숲길", x: 201.04, y: 715.99, name: "숲길의 두 사슴" },
+        11: { map: "암초섬", x: 627.42, y: 702.69, name: "파도파괴자" },
+        12: { map: "해적의 본거지", x: 561.87, y: 632.67, name: "선장 큐알" },
+        13: { map: "잿빛 들판", x: 1140.05, y: 656.38, name: "철갑 채굴기" }
     };
 
     // 💡 [정시 월드레이드 출현 시간표 (KST)] — 체크박스별 개별 제어 대상
@@ -164,79 +165,79 @@
         return [...DEFAULT_HUNTING_GROUNDS, ...loadCustomHuntingGrounds()];
     }
 
-    // 💡 [월드맵 맵 간 연결 그래프 데이터]
+    // 💡 [월드맵 맵 간 연결 그래프 데이터 - 최신 좌표 반영]
     const MAP_EDGES = {
         "모닥 마을": [
-            { to: "평원", portal: { x: 125.43, y: 222.57 } }
+            { to: "평원", portal: { x: 144.55, y: 228.20 } }
         ],
         "평원": [
-            { to: "모닥 마을", portal: { x: 142.80, y: 235.07 } },
-            { to: "그늘숲", portal: { x: 112.44, y: 273.75 } },
-            { to: "황야", portal: { x: 247.12, y: 288.89 } }
+            { to: "모닥 마을", portal: { x: 157.80, y: 234.93 } },
+            { to: "그늘숲", portal: { x: 127.35, y: 273.13 } },
+            { to: "황야", portal: { x: 264.31, y: 287.81 } }
         ],
         "황야": [
-            { to: "평원", portal: { x: 278.65, y: 294.80 } },
-            { to: "망자의 묘지", portal: { x: 435.56, y: 269.04 } }
+            { to: "평원", portal: { x: 282.41, y: 295.00 } },
+            { to: "망자의 묘지", portal: { x: 435.78, y: 268.04 } }
         ],
         "망자의 묘지": [
-            { to: "황야", portal: { x: 456.92, y: 260.22 } },
-            { to: "잊혀진 고성 입구", portal: { x: 558.36, y: 207.16 } }
+            { to: "황야", portal: { x: 524.75, y: 318.63 } },
+            { to: "잊혀진 고성 입구", portal: { x: 632.02, y: 265.80 } }
         ],
         "잊혀진 고성 입구": [
-            { to: "망자의 묘지", portal: { x: 578.98, y: 197.53 } },
-            { to: "잊혀진 고성 중앙부", portal: { x: 685.39, y: 144.09 } }
+            { to: "망자의 묘지", portal: { x: 647.86, y: 258.19 } },
+            { to: "잊혀진 고성 중앙부", portal: { x: 751.02, y: 204.87 } }
         ],
         "잊혀진 고성 중앙부": [
-            { to: "잊혀진 고성 입구", portal: { x: 702.80, y: 134.99 } },
-            { to: "망국의 병기창", portal: { x: 805.00, y: 132.80 } },
-            { to: "망국의 기록보관소", portal: { x: 701.86, y: 81.54 } }
+            { to: "잊혀진 고성 입구", portal: { x: 767.75, y: 197.84 } },
+            { to: "망국의 병기창", portal: { x: 868.50, y: 196.68 } },
+            { to: "망국의 기록보관소", portal: { x: 765.57, y: 144.03 } }
         ],
         "망국의 병기창": [
-            { to: "잊혀진 고성 중앙부", portal: { x: 861.52, y: 127.07 }, waypoints: [{ x: 829.33, y: 167.58 }] }
+            { to: "잊혀진 고성 중앙부", portal: { x: 881.69, y: 204.41 }, waypoints: [{ x: 842.97, y: 248.57 }] }
         ],
         "망국의 기록보관소": [
-            { to: "잊혀진 고성 중앙부", portal: { x: 654.92, y: 74.00 } }
+            { to: "잊혀진 고성 중앙부", portal: { x: 720.63, y: 120.37 } }
         ],
         "뼈바람 협곡": [
-            { to: "협곡 진입로", portal: { x: 1.59, y: 434.62 } }
+            { to: "협곡 진입로", portal: { x: 93.94, y: 474.95 } }
         ],
         "협곡 진입로": [
-            { to: "뼈바람 협곡", portal: { x: -13.71, y: 423.46 } },
-            { to: "그늘숲", portal: { x: 4.23, y: 363.77 } }
+            { to: "뼈바람 협곡", portal: { x: 90.73, y: 468.81 } },
+            { to: "그늘숲", portal: { x: 104.58, y: 410.18 } }
         ],
         "그늘숲": [
-            { to: "평원", portal: { x: 95.92, y: 287.17 } },
-            { to: "협곡 진입로", portal: { x: 13.01, y: 355.61 } }
+            { to: "평원", portal: { x: 189.58, y: 337.76 } },
+            { to: "협곡 진입로", portal: { x: 110.15, y: 406.57 } }
         ],
         "붉은숲 피난처": [
-            { to: "수호자의 안식처", portal: { x: 58.76, y: 595.75 } },
+            { to: "수호자의 안식처", portal: { x: 125.77, y: 635.33 } },
             { to: "고요한 숲길", portal: { x: 35.06, y: 660.16 } }
         ],
         "수호자의 안식처": [
-            { to: "붉은숲 피난처", portal: { x: 71.37, y: 583.74 } }
+            { to: "붉은숲 피난처", portal: { x: 136.93, y: 628.94 } }
         ],
         "고요한 숲길": [
             { to: "붉은숲 피난처", portal: { x: 51.72, y: 670.36 } }
         ],
         "난파선 해변": [
-            { to: "암초섬", portal: { x: 660.94, y: 605.41 } }
+            { to: "암초섬", portal: { x: 728.41, y: 661.72 } }
         ],
         "암초섬": [
-            { to: "난파선 해변", portal: { x: 646.31, y: 611.95 } },
-            { to: "해적의 본거지", portal: { x: 537.99, y: 628.98 }, waypoints: [{ x: 560.44, y: 648.94 }] }
+            { to: "난파선 해변", portal: { x: 714.20, y: 667.29 } },
+            { to: "해적의 본거지", portal: { x: 608.95, y: 682.00 }, waypoints: [{ x: 630.83, y: 704.08 }] }
         ],
         "해적의 본거지": [
-            { to: "암초섬", portal: { x: 527.86, y: 623.89 } }
+            { to: "암초섬", portal: { x: 596.47, y: 676.46 } }
         ],
         "해안 마을": [
-            { to: "잿빛 들판", portal: { x: 1074.61, y: 667.32 } }
+            { to: "잿빛 들판", portal: { x: 1071.53, y: 662.52 } }
         ],
         "잿빛 들판": [
-            { to: "해안 마을", portal: { x: 1085.25, y: 662.46 } },
-            { to: "왕성", portal: { x: 1159.17, y: 648.42 } }
+            { to: "해안 마을", portal: { x: 1080.06, y: 658.21 } },
+            { to: "왕성", portal: { x: 1156.17, y: 644.08 } }
         ],
         "왕성": [
-            { to: "잿빛 들판", portal: { x: 1169.20, y: 653.01 }, waypoints: [{ x: 1249.24, y: 688.55 }] }
+            { to: "잿빛 들판", portal: { x: 1163.74, y: 649.03 }, waypoints: [{ x: 1310.96, y: 746.26 }] }
         ]
     };
 
@@ -956,6 +957,7 @@
             "해안 마을",
             "난파선 해변",
             "붉은숲 피난처",
+            "고요한 숲길",
             "뼈바람 협곡",
             "잊혀진 고성 중앙부",
             "망자의 묘지"
@@ -2227,7 +2229,7 @@
         }
     }
 
-        function enqueueBossTask(bossIndex, bossName) {
+    function enqueueBossTask(bossIndex, bossName) {
         if (!getBossEnabledStatus(bossIndex)) {
             console.log(`⏭️ [큐 스킵: 보스 OFF] [${bossIndex}] ${bossName}`);
             return;
@@ -2242,7 +2244,7 @@
         }
 
         if (!isScheduledBossAllowedNow(bossIndex)) {
-            console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName}`);
+            console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName} (체크 해제된 출현 시간대이므로 건너뜁니다)`);
             return;
         }
 
@@ -2256,7 +2258,7 @@
         const hasRallyJoin = !!getWorldRallyJoinButton(bossName);
         const targetMap = BOSS_TARGETS[bossIndex]?.map;
         if (!hasRallyJoin && targetMap && isBossMapBroken(targetMap)) {
-            console.log(`⛔ [격리 맵 생략] [${bossIndex}] ${bossName} ('${targetMap}' 격리 중)`);
+            console.log(`⛔ [격리 맵 생략] [${bossIndex}] ${bossName} ('${targetMap}' 좌표 오류 격리 중)`);
             return;
         }
 
@@ -2605,7 +2607,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.41</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.42</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3298,5 +3300,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.41 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.42 로딩 완료!");
 })();
