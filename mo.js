@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.38
+// @name         모닥 온라인 자동화 v4.40
 // @namespace    http://tampermonkey.net/
-// @version      4.38
-// @description  모닥 온라인 보스 랠리(전투 참여) 합류, 연쇄 텔레포트 방지, 겨울맵/신규 캠프파이어 좌표 및 기본 사냥터 자동화
+// @version      4.40
+// @description  모닥 온라인 보스 랠리(전투 참여/돌아가기) 후 자동 사냥 유지, 연쇄 텔레포트 방지, 겨울맵/신규 캠프파이어 좌표 및 감지 진단 로그 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -334,6 +334,36 @@
                /^전리품\b/.test(textEl.textContent.trim());
     }
 
+    function getAutoHuntButton() {
+        return document.querySelector('button.quick-action-slot[aria-label="자동 사냥"]');
+    }
+    function isAutoHuntingActive() {
+        const btn = getAutoHuntButton();
+        if (!btn) return false;
+        return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('is-active');
+    }
+    async function setAutoHunting(enable) {
+        if (isAutoHuntingActive() === enable) return;
+        const btn = getAutoHuntButton();
+        if (btn) forceClickElement(btn);
+        else simulateKey('z');
+
+        const start = Date.now();
+        while (Date.now() - start < 1500) {
+            await sleep(100);
+            if (isAutoHuntingActive() === enable) return;
+        }
+    }
+
+    async function ensureAutoHuntingAfterRally(contextLabel = "") {
+        if (isHandlingDeath || document.querySelector('div.death-overlay')) return false;
+        if (!isAutoHuntingActive()) {
+            console.log(`⚔️ [자동 사냥 ON] ${contextLabel ? `${contextLabel} 후 ` : ''}자동 사냥이 꺼져 있어 활성화합니다.`);
+            await setAutoHunting(true);
+        }
+        return isAutoHuntingActive();
+    }
+
     // 💡 [월드 랠리(보스 전투 참여 / 돌아가기) 버튼 제어기]
     function isRallyJoinLabelText(text) {
         return text.includes("전투 참여") || text.includes("전투 합류");
@@ -377,7 +407,10 @@
         if (!targetInfo) return false;
 
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return false;
-        if (joinedRallyBosses.has(bossIndex)) return true;
+        if (joinedRallyBosses.has(bossIndex)) {
+            await ensureAutoHuntingAfterRally(`'${targetInfo.name}' 전투 참여`);
+            return true;
+        }
 
         // 채팅 [출현 감지] 후 월드 랠리 '전투 참여' 버튼이 활성화될 때까지 최대 8초 대기
         let rally = null;
@@ -392,7 +425,10 @@
 
         for (let attempt = 1; attempt <= 3; attempt++) {
             if (isAborted(token, bossIndex)) return false;
-            if (joinedRallyBosses.has(bossIndex)) return true;
+            if (joinedRallyBosses.has(bossIndex)) {
+                await ensureAutoHuntingAfterRally(`'${targetInfo.name}' 전투 참여`);
+                return true;
+            }
 
             rally = getWorldRallyJoinButton(targetInfo.name);
             if (!rally) return false;
@@ -416,6 +452,7 @@
                     isOnRallyTrip = true;
                     isChainedRallyJump = false;
                     console.log(`🎯 [월드 랠리 도착] '${targetInfo.map}' 보스 앞 즉시 이동 완료!`);
+                    await ensureAutoHuntingAfterRally(`'${targetInfo.name}' 전투 참여`);
                     return true;
                 }
                 await sleep(150);
@@ -463,6 +500,7 @@
                     isOnRallyTrip = false;
                     isChainedRallyJump = false;
                     console.log(`✅ [월드 랠리 복귀 완료] 현재 위치: '${curMap}'`);
+                    await ensureAutoHuntingAfterRally("돌아가기");
                     return true;
                 }
                 await sleep(150);
@@ -1032,27 +1070,6 @@
         }
 
         return false;
-    }
-
-    function getAutoHuntButton() {
-        return document.querySelector('button.quick-action-slot[aria-label="자동 사냥"]');
-    }
-    function isAutoHuntingActive() {
-        const btn = getAutoHuntButton();
-        if (!btn) return false;
-        return btn.getAttribute('aria-pressed') === 'true' || btn.classList.contains('is-active');
-    }
-    async function setAutoHunting(enable) {
-        if (isAutoHuntingActive() === enable) return;
-        const btn = getAutoHuntButton();
-        if (btn) forceClickElement(btn);
-        else simulateKey('z');
-
-        const start = Date.now();
-        while (Date.now() - start < 1500) {
-            await sleep(100);
-            if (isAutoHuntingActive() === enable) return;
-        }
     }
 
     async function checkInventorySlotCount() {
@@ -1755,6 +1772,9 @@
             if (isAtSelectedHuntingGround(target)) {
                 await setAutoHunting(true);
                 console.log("--- [월드 랠리 복귀 안착] 기본 사냥터 위치 일치 및 자동 사냥 활성화 확인 ---");
+                lastRallyScanBoss = "";
+                lastRallyScanTime = 0;
+                scanWorldRallyJoinSlot();
                 return;
             } else {
                 console.log(`⚠️ [위치 불일치 감지] '돌아가기' 복귀 위치('${getCurrentMapName()}')가 기본 사냥터('${target.map}')가 아니므로 기본 사냥터로 이동합니다.`);
@@ -1808,6 +1828,9 @@
         if (!isAborted(token) && !bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index))) {
             await setAutoHunting(true);
             console.log("--- [기본 사냥터 안착] 자동 사냥 활성화 ---");
+            lastRallyScanBoss = "";
+            lastRallyScanTime = 0;
+            scanWorldRallyJoinSlot();
         }
     }
 
@@ -1864,18 +1887,34 @@
         const bIdx = parseInt(matchedEntry[0], 10);
         const bName = matchedEntry[1].name;
 
-        if (isBossOnCooldown(bIdx) || defeatedBosses.has(bIdx)) return;
+        if (defeatedBosses.has(bIdx)) return;
+        if (isBossOnCooldown(bIdx)) {
+            if (lastRallyScanBoss !== bName || Date.now() - lastRallyScanTime > 15000) {
+                lastRallyScanBoss = bName;
+                lastRallyScanTime = Date.now();
+                console.log(`⏭️ [랠리 스킵: 쿨다운] [${bIdx}] ${bName} 재출동 대기 쿨다운 중입니다.`);
+            }
+            return;
+        }
         if (joinedRallyBosses.has(bIdx)) return;
         if (currentBossIndex === bIdx || bossQueue.some(b => b.index === bIdx)) return;
         if (lastRallyScanBoss === bName && Date.now() - lastRallyScanTime < 90000) return;
 
-        if (!isScheduledBossAllowedNow(bIdx)) return;
+        if (!isScheduledBossAllowedNow(bIdx)) {
+            lastRallyScanBoss = bName;
+            lastRallyScanTime = Date.now();
+            console.log(`⏰ [랠리 스킵: 정시 미체크] [${bIdx}] ${bName}`);
+            return;
+        }
 
         const tier = getBossTier(bIdx);
         lastRallyScanBoss = bName;
         lastRallyScanTime = Date.now();
 
-        if (!getBossEnabledStatus(bIdx)) return;
+        if (!getBossEnabledStatus(bIdx)) {
+            console.log(`⏭️ [랠리 스킵: 보스 OFF] [${bIdx}] ${bName}`);
+            return;
+        }
 
         if (!isMasterBotEnabled && tier !== 1) return;
 
@@ -1883,6 +1922,8 @@
             console.log(`📢 [월드 랠리 버튼 감지] [${bIdx}] ${bName} (전투 참여 / 합류 대기열 등록)`);
             const reactionDelay = Math.floor(Math.random() * 251) + 600;
             setTimeout(() => enqueueBossTask(bIdx, bName), reactionDelay);
+        } else {
+            console.log(`⏭️ [랠리 스킵: 보스 자동 사냥 OFF] [${bIdx}] ${bName} (${tier}순위)`);
         }
     }
 
@@ -2187,8 +2228,18 @@
     }
 
     function enqueueBossTask(bossIndex, bossName) {
-        if (!getBossEnabledStatus(bossIndex)) return;
-        if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return;
+        if (!getBossEnabledStatus(bossIndex)) {
+            console.log(`⏭️ [큐 스킵: 보스 OFF] [${bossIndex}] ${bossName}`);
+            return;
+        }
+        if (defeatedBosses.has(bossIndex)) {
+            console.log(`⏭️ [큐 스킵: 처치 완료] [${bossIndex}] ${bossName}`);
+            return;
+        }
+        if (isBossOnCooldown(bossIndex)) {
+            console.log(`⏭️ [큐 스킵: 쿨다운] [${bossIndex}] ${bossName}`);
+            return;
+        }
 
         if (!isScheduledBossAllowedNow(bossIndex)) {
             console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName} (체크 해제된 출현 시간대이므로 건너뜁니다)`);
@@ -2207,8 +2258,14 @@
         }
 
         if (tier > 1) {
-            if (!isBossHuntingEnabled) return;
-            if (!isCurrentTimeInBossRange()) return;
+            if (!isBossHuntingEnabled) {
+                console.log(`⏭️ [큐 스킵: 보스 자동 사냥 OFF] [${bossIndex}] ${bossName} (${tier}순위)`);
+                return;
+            }
+            if (!isCurrentTimeInBossRange()) {
+                console.log(`⏰ [큐 스킵: 사냥 시간대 밖] [${bossIndex}] ${bossName} (현재 ${new Date().getHours()}시 / 설정 ${bossHuntStartHour}~${bossHuntEndHour}시)`);
+                return;
+            }
         }
         if (currentBossIndex === bossIndex) return;
 
@@ -2538,7 +2595,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.38</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.40</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3101,7 +3158,14 @@
         const bName = matchedEntry[1].name;
 
         if (text.includes("출현")) {
-            if (isBossOnCooldown(bIdx)) return;
+            if (defeatedBosses.has(bIdx)) {
+                console.log(`⏭️ [채팅 스킵: 처치 완료] [${bIdx}] ${bName}`);
+                return;
+            }
+            if (isBossOnCooldown(bIdx)) {
+                console.log(`⏭️ [채팅 스킵: 쿨다운] [${bIdx}] ${bName}`);
+                return;
+            }
             if (joinedRallyBosses.has(bIdx) || currentBossIndex === bIdx) {
                 return;
             }
@@ -3111,7 +3175,10 @@
             }
             console.log(`[출현 감지] [${bIdx}] ${bName}`);
             defeatedBosses.delete(bIdx);
-            if (!getBossEnabledStatus(bIdx)) return;
+            if (!getBossEnabledStatus(bIdx)) {
+                console.log(`⏭️ [출현 후 스킵: 보스 OFF] [${bIdx}] ${bName}`);
+                return;
+            }
 
             const tier = getBossTier(bIdx);
             if (!isMasterBotEnabled && tier !== 1) return;
@@ -3119,6 +3186,8 @@
             if (tier === 1 || isBossHuntingEnabled) {
                 const reactionDelay = Math.floor(Math.random() * 251) + 900;
                 setTimeout(() => enqueueBossTask(bIdx, bName), reactionDelay);
+            } else {
+                console.log(`⏭️ [출현 후 스킵: 보스 자동 사냥 OFF] [${bIdx}] ${bName} (${tier}순위)`);
             }
         }
     }
@@ -3127,6 +3196,13 @@
         checkAndHandleDeath();
         scanWorldRallyJoinSlot();
         for (const m of mutations) {
+            if (m.type === 'attributes') {
+                const target = m.target;
+                if (target && target.nodeType === 1 && target.closest?.('.world-rally-slot')) {
+                    scanWorldRallyJoinSlot();
+                }
+                continue;
+            }
             for (const n of m.addedNodes) {
                 if (n.nodeType === 1) {
                     if (n.classList && (n.classList.contains('is-world_event') || n.classList.contains('is-system') || n.classList.contains('is-loot'))) {
@@ -3138,7 +3214,12 @@
             }
         }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'disabled', 'aria-disabled']
+    });
 
     window.addEventListener('load', createSettingsUI);
     if (document.readyState === 'complete' || document.readyState === 'interactive') createSettingsUI();
@@ -3207,5 +3288,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.38 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.40 로딩 완료!");
 })();
