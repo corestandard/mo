@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.48
+// @name         모닥 온라인 자동화 v4.49
 // @namespace    http://tampermonkey.net/
-// @version      4.48
-// @description  모닥 온라인 랠리 전투 참여·돌아가기 카드 도착 판정·연쇄 점프 오복귀 차단·공략 성공 소식 및 전리품 감지 후 복귀
+// @version      4.49
+// @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 전체 감시 후 전리품/공략 성공 시 돌아가기 복귀
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -2603,7 +2603,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.48</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.49</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3129,38 +3129,31 @@
             processedMessages.delete(firstKey);
         }
 
-        // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 돌아가기 버튼 확인 및 복귀 실행
+        // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 돌아가기 버튼 즉시 실행
         if (isBossLootFeedItem(node)) {
             const activeIdx = activeDeathBossIndex !== -1 ? activeDeathBossIndex : currentBossIndex;
             if (activeIdx !== -1 || isOnRallyTrip || isHandlingDeath) {
                 lastBossLootTimestamp = Date.now();
-                console.log(`🎁 [보스 전리품 감지] "${text}" — 돌아가기 버튼을 확인합니다.`);
+                console.log(`🎁 [보스 전리품 감지] "${text}" — 돌아가기 버튼을 실행합니다.`);
                 if (activeIdx !== -1) {
                     markBossDefeated(activeIdx, "채팅 '전리품 ' 메시지 감지");
                 }
-                if (!isHandlingDeath && !isReturningViaRally) {
-                    setTimeout(async () => {
-                        const start = Date.now();
-                        while (Date.now() - start < 1500) {
-                            if (isHandlingDeath || isReturningViaRally) return;
-                            if (getWorldRallyReturnButton()) {
-                                await tryReturnViaRally();
-                                return;
-                            }
-                            await sleep(150);
-                        }
-                    }, 150);
+                if (!isHandlingDeath && !isReturningViaRally && getWorldRallyReturnButton()) {
+                    tryReturnViaRally();
                 }
             }
             return;
         }
 
-        // 2. 채팅에서 '[소식] ... 공략 성공!' 확인 시 보스 처치 확정
+        // 2. 채팅에서 '[소식] ... 공략 성공!' 확인 시 보스 처치 확정 및 복귀 시도
         if (text.includes("공략 성공!")) {
             const matchedSuccess = Object.entries(BOSS_TARGETS).find(([_, b]) => text.includes(b.name));
             if (matchedSuccess) {
                 const sIdx = parseInt(matchedSuccess[0], 10);
                 markBossDefeated(sIdx, "채팅 '공략 성공!' 소식 감지");
+                if ((sIdx === currentBossIndex || isOnRallyTrip) && !isHandlingDeath && !isReturningViaRally && getWorldRallyReturnButton()) {
+                    tryReturnViaRally();
+                }
             }
             return;
         }
@@ -3227,21 +3220,35 @@
     const observer = new MutationObserver((mutations) => {
         let shouldCheckDeath = false;
         let shouldScanRally = false;
+        const chatNodesToCheck = new Set();
 
         for (let i = 0; i < mutations.length; i++) {
             const m = mutations[i];
             if (m.type === 'attributes') {
                 const target = m.target;
-                if (target && target.nodeType === 1 && target.closest?.('.world-rally-slot')) {
-                    shouldScanRally = true;
-                } else if (target && target.nodeType === 1 && (target.classList?.contains('death-overlay') || target.closest?.('.death-overlay'))) {
-                    shouldCheckDeath = true;
+                if (target && target.nodeType === 1) {
+                    if (target.closest?.('.world-rally-slot')) {
+                        shouldScanRally = true;
+                    } else if (target.classList?.contains('death-overlay') || target.closest?.('.death-overlay')) {
+                        shouldCheckDeath = true;
+                    } else if (target.classList?.contains('chat-feed-item') || target.closest?.('.chat-feed-item')) {
+                        const feedItem = target.classList?.contains('chat-feed-item') ? target : target.closest('.chat-feed-item');
+                        if (feedItem) chatNodesToCheck.add(feedItem);
+                    }
                 }
                 continue;
             }
 
             for (let j = 0; j < m.addedNodes.length; j++) {
                 const n = m.addedNodes[j];
+                if (!n) continue;
+
+                if (n.nodeType === 3) {
+                    const parentFeed = n.parentElement?.closest?.('.chat-feed-item');
+                    if (parentFeed) chatNodesToCheck.add(parentFeed);
+                    continue;
+                }
+
                 if (n.nodeType !== 1) continue;
 
                 if (n.classList?.contains('death-overlay') || n.querySelector?.('div.death-overlay')) {
@@ -3251,14 +3258,17 @@
                     shouldScanRally = true;
                 }
 
-                if (n.classList && (n.classList.contains('is-world_event') || n.classList.contains('is-system') || n.classList.contains('is-loot'))) {
-                    handleChatFeedItem(n);
-                } else if (n.querySelector) {
-                    n.querySelectorAll('.chat-feed-item.is-world_event, .chat-feed-item.is-system, .chat-feed-item.is-loot').forEach(handleChatFeedItem);
+                if (n.classList?.contains('chat-feed-item')) {
+                    chatNodesToCheck.add(n);
+                } else {
+                    const parentFeed = n.closest?.('.chat-feed-item');
+                    if (parentFeed) chatNodesToCheck.add(parentFeed);
+                    n.querySelectorAll?.('.chat-feed-item').forEach(item => chatNodesToCheck.add(item));
                 }
             }
         }
 
+        chatNodesToCheck.forEach(handleChatFeedItem);
         if (shouldCheckDeath) checkAndHandleDeath();
         if (shouldScanRally) scanWorldRallyJoinSlot();
     });
@@ -3337,5 +3347,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.48 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.49 로딩 완료!");
 })();
