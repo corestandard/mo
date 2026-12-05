@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.40
+// @name         모닥 온라인 자동화 v4.41
 // @namespace    http://tampermonkey.net/
-// @version      4.40
+// @version      4.41
 // @description  모닥 온라인 보스 랠리(전투 참여/돌아가기) 후 자동 사냥 유지, 연쇄 텔레포트 방지, 겨울맵/신규 캠프파이어 좌표 및 감지 진단 로그 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -2227,7 +2227,7 @@
         }
     }
 
-    function enqueueBossTask(bossIndex, bossName) {
+        function enqueueBossTask(bossIndex, bossName) {
         if (!getBossEnabledStatus(bossIndex)) {
             console.log(`⏭️ [큐 스킵: 보스 OFF] [${bossIndex}] ${bossName}`);
             return;
@@ -2242,18 +2242,21 @@
         }
 
         if (!isScheduledBossAllowedNow(bossIndex)) {
-            console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName} (체크 해제된 출현 시간대이므로 건너뜁니다)`);
+            console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName}`);
             return;
         }
 
         const tier = getBossTier(bossIndex);
 
-        if (!isMasterBotEnabled && tier !== 1) return;
+        if (!isMasterBotEnabled && tier !== 1) {
+            console.log(`⏭️ [큐 스킵: 전체 OFF & 비1순위] [${bossIndex}] ${bossName} (${tier}순위)`);
+            return;
+        }
 
         const hasRallyJoin = !!getWorldRallyJoinButton(bossName);
         const targetMap = BOSS_TARGETS[bossIndex]?.map;
         if (!hasRallyJoin && targetMap && isBossMapBroken(targetMap)) {
-            console.log(`⛔ [격리 맵 생략] [${bossIndex}] ${bossName} ('${targetMap}' 좌표 오류 격리 중)`);
+            console.log(`⛔ [격리 맵 생략] [${bossIndex}] ${bossName} ('${targetMap}' 격리 중)`);
             return;
         }
 
@@ -2280,13 +2283,20 @@
         if (insertIdx === -1) bossQueue.push(task);
         else bossQueue.splice(insertIdx, 0, task);
 
+        console.log(`📥 [큐 등록 완료] [${bossIndex}] ${bossName} (${tier}순위) / 대기열 ${bossQueue.length}개`);
+
         if (isRunning && currentBossIndex !== -1 && tier < getBossTier(currentBossIndex)) {
             runToken++;
         } else if (isReturning) {
             console.log(`⚡ [복귀 즉시 중단] [${bossIndex}] ${bossName} (${tier}순위) 출현으로 사냥터 복귀를 중단하고 보스로 전환합니다.`);
             runToken++;
-        } else if (!isRunning && !isHandlingDeath) {
-            executeBossQueueWorker();
+        } else if (!isHandlingDeath) {
+            if (isRunning && currentBossIndex === -1 && bossQueue.length > 0) {
+                isRunning = false;
+            }
+            if (!isRunning) {
+                executeBossQueueWorker();
+            }
         }
     }
 
@@ -2595,7 +2605,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.40</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.41</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3288,5 +3298,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.40 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.41 로딩 완료!");
 })();
