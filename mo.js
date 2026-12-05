@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.42
+// @name         모닥 온라인 자동화 v4.43
 // @namespace    http://tampermonkey.net/
-// @version      4.42
-// @description  모닥 온라인 최신 맵/포탈/보스 좌표 반영, 랠리(전투 참여/돌아가기) 후 자동 사냥 유지 및 감지 진단 로그 자동화
+// @version      4.43
+// @description  모닥 온라인 최신 맵/포탈/보스 좌표(왕성·잿빛 들판·해안 마을 포탈 보정 포함), 랠리 후 자동 사냥 유지 및 진단 로그 자동화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -230,14 +230,14 @@
             { to: "암초섬", portal: { x: 596.47, y: 676.46 } }
         ],
         "해안 마을": [
-            { to: "잿빛 들판", portal: { x: 1071.53, y: 662.52 } }
+            { to: "잿빛 들판", portal: { x: 1146.27, y: 719.16 } }
         ],
         "잿빛 들판": [
-            { to: "해안 마을", portal: { x: 1080.06, y: 658.21 } },
-            { to: "왕성", portal: { x: 1156.17, y: 644.08 } }
+            { to: "해안 마을", portal: { x: 1153.94, y: 713.90 } },
+            { to: "왕성", portal: { x: 1229.03, y: 701.41 } }
         ],
         "왕성": [
-            { to: "잿빛 들판", portal: { x: 1163.74, y: 649.03 }, waypoints: [{ x: 1310.96, y: 746.26 }] }
+            { to: "잿빛 들판", portal: { x: 1239.95, y: 705.09 }, waypoints: [{ x: 1310.96, y: 746.26 }] }
         ]
     };
 
@@ -2607,7 +2607,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.42</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.43</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3300,5 +3300,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.42 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.43 로딩 완료!");
 })();
