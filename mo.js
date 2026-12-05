@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.45
+// @name         모닥 온라인 자동화 v4.47
 // @namespace    http://tampermonkey.net/
-// @version      4.45
-// @description  모닥 온라인 마을·포탈·보스 좌표 반영, 포탈/캠프파이어 미세 이동 재시도 및 랠리 후 자동 사냥 유지 자동화
+// @version      4.47
+// @description  모닥 온라인 랠리 전투 참여·돌아가기 카드 도착 판정·연쇄 점프 오복귀 차단·전리품 감지 후 복귀 및 감시 최적화
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -274,6 +274,7 @@
     // 💡 월드 랠리 상태 추적 (중복 클릭 방지 & 연쇄 보스 점프 시 '돌아가기' 오복귀 차단)
     let isOnRallyTrip = false;
     let isChainedRallyJump = false;
+    let isReturningViaRally = false;
     const joinedRallyBosses = new Set();
 
     let runToken = 0;
@@ -324,7 +325,7 @@
         }
     }
 
-    // 💡 [보스 전리품 채팅 로그 판별기] 일반 필드 드롭(.chat-item-tag ... 을(를) 획득했습니다.)과 분리
+    // 💡 [보스 전리품 채팅 로그 판별기] 일반 필드 드롭과 분리
     function isBossLootFeedItem(node) {
         if (!node || !node.classList || !node.classList.contains('is-loot')) return false;
         const textEl = node.querySelector('.chat-msg-text');
@@ -373,8 +374,9 @@
     function getWorldRallyReturnButton() {
         if (document.querySelector('div.death-overlay')) return null;
 
-        const cards = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card'));
-        for (const card of cards) {
+        const cards = document.querySelectorAll('.world-rally-slot button.world-rally-card');
+        for (let i = 0; i < cards.length; i++) {
+            const card = cards[i];
             if (card.disabled || card.hasAttribute('disabled')) continue;
             const caption = card.querySelector('.world-rally-caption strong')?.innerText.trim() || "";
             if (caption === "돌아가기" || caption.includes("돌아가기")) {
@@ -385,8 +387,9 @@
     }
 
     function getWorldRallyJoinButton(bossName = "") {
-        const cards = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card'));
-        for (const card of cards) {
+        const cards = document.querySelectorAll('.world-rally-slot button.world-rally-card');
+        for (let i = 0; i < cards.length; i++) {
+            const card = cards[i];
             if (card.disabled || card.hasAttribute('disabled') || card.getAttribute('aria-disabled') === 'true') continue;
             const joinLabel = card.querySelector('.world-rally-join-label');
             const labelText = (joinLabel ? joinLabel.innerText : card.innerText || "").trim();
@@ -403,17 +406,12 @@
         return null;
     }
 
+    // 1. 전투 참여 -> 해당 보스 맵 도착 및 돌아가기 카드 전환 확인 -> 자동 사냥 ON
     async function tryJoinBossViaRally(bossIndex, token = runToken) {
         const targetInfo = BOSS_TARGETS[bossIndex];
         if (!targetInfo) return false;
-
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return false;
-        if (joinedRallyBosses.has(bossIndex)) {
-            await ensureAutoHuntingAfterRally(`'${targetInfo.name}' 전투 참여`);
-            return true;
-        }
 
-        // 채팅 [출현 감지] 후 월드 랠리 '전투 참여' 버튼이 활성화될 때까지 최대 8초 대기
         let rally = null;
         const appearWaitStart = Date.now();
         while (Date.now() - appearWaitStart < 8000) {
@@ -426,11 +424,6 @@
 
         for (let attempt = 1; attempt <= 3; attempt++) {
             if (isAborted(token, bossIndex)) return false;
-            if (joinedRallyBosses.has(bossIndex)) {
-                await ensureAutoHuntingAfterRally(`'${targetInfo.name}' 전투 참여`);
-                return true;
-            }
-
             rally = getWorldRallyJoinButton(targetInfo.name);
             if (!rally) return false;
 
@@ -441,18 +434,21 @@
             forceClickElement(rally.button);
 
             const waitStart = Date.now();
-            while (Date.now() - waitStart < 5000) {
+            while (Date.now() - waitStart < 6000) {
                 if (isAborted(token, bossIndex)) return false;
                 const curMap = getCurrentMapName();
                 const curPos = getCoords();
                 const movedDist = (beforePos && curPos) ? Math.hypot(curPos.x - beforePos.x, curPos.y - beforePos.y) : 0;
+                const hasReturnCard = !!getWorldRallyReturnButton();
 
-                if (curMap.includes(targetInfo.map) && (!beforePos || !curMap.includes(targetInfo.map) || movedDist > 12 || !getWorldRallyJoinButton(targetInfo.name))) {
+                if (curMap.includes(targetInfo.map) && (movedDist > 8 || hasReturnCard || !getWorldRallyJoinButton(targetInfo.name))) {
                     await randomSleep(250, 400);
                     joinedRallyBosses.add(bossIndex);
+                    if (isOnRallyTrip) {
+                        isChainedRallyJump = true;
+                    }
                     isOnRallyTrip = true;
-                    isChainedRallyJump = false;
-                    console.log(`🎯 [월드 랠리 도착] '${targetInfo.map}' 보스 앞 즉시 이동 완료!`);
+                    console.log(`🎯 [보스 맵 도착 확인] '${targetInfo.map}' 진입 완료 — 자동 사냥을 점검합니다.`);
                     await ensureAutoHuntingAfterRally(`'${targetInfo.name}' 전투 참여`);
                     return true;
                 }
@@ -463,53 +459,85 @@
         return false;
     }
 
+    // 2. 사냥 중에는 '전리품 ' 메시지(defeatedBosses)를 기준으로 처치 판정
+    async function huntBossAndLoot(timeoutSec = 300, token = runToken) {
+        await setAutoHunting(true);
+        const startTime = Date.now();
+
+        while (Date.now() - startTime < timeoutSec * 1000) {
+            await sleep(500);
+            if (token !== runToken || isHandlingDeath || document.querySelector('div.death-overlay')) return "dead";
+
+            if (defeatedBosses.has(currentBossIndex)) {
+                await randomSleep(300, 500);
+                return true;
+            }
+
+            const curTier = getBossTier(currentBossIndex);
+            if (curTier > 1 &&
+                bossQueue.some(b => getBossTier(b.index) < curTier && !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index))) {
+                console.log(`  -> [긴급 탈출] 상위 우선순위 보스 출현으로 현재 보스(${curTier}순위) 취소`);
+                return "urgent_switch";
+            }
+        }
+
+        setBossCooldown(currentBossIndex, 5 * 60 * 1000);
+        return false;
+    }
+
     async function tryReturnViaRally(token = runToken) {
-        if (isChainedRallyJump) {
-            console.log(`⚠️ [돌아가기 생략] 연쇄 텔레포트 상태이므로 직전 보스 지역 오복귀 방지를 위해 '돌아가기' 버튼을 건너뜁니다.`);
+        if (isReturningViaRally) return false;
+        isReturningViaRally = true;
+        try {
+            if (isChainedRallyJump) {
+                console.log(`⚠️ [돌아가기 생략] 연쇄 텔레포트 상태이므로 직전 보스 지역 오복귀 방지를 위해 '돌아가기' 버튼을 건너뜁니다.`);
+                isOnRallyTrip = false;
+                isChainedRallyJump = false;
+                return false;
+            }
+
+            const returnBtn = getWorldRallyReturnButton();
+            if (!returnBtn) {
+                isOnRallyTrip = false;
+                return false;
+            }
+
+            const prevMap = getCurrentMapName();
+            const prevPos = getCoords();
+            console.log(`↩️ [월드 랠리 복귀] '돌아가기' 버튼 감지 — 직전 위치로 복귀를 실행합니다.`);
+            await ensureLootPanelClosed(1200);
+            await closeStorageAndWrongPanels();
+
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                if (isHandlingDeath) return false;
+                const btn = getWorldRallyReturnButton();
+                if (!btn) break;
+
+                forceClickElement(btn);
+                const waitStart = Date.now();
+                while (Date.now() - waitStart < 4000) {
+                    if (isHandlingDeath) return false;
+                    const curMap = getCurrentMapName();
+                    const curPos = getCoords();
+                    const movedDist = (prevPos && curPos) ? Math.hypot(curPos.x - prevPos.x, curPos.y - prevPos.y) : 0;
+
+                    if ((curMap && curMap !== prevMap) || movedDist > 12 || !getWorldRallyReturnButton()) {
+                        await randomSleep(300, 500);
+                        isOnRallyTrip = false;
+                        isChainedRallyJump = false;
+                        console.log(`✅ [월드 랠리 복귀 완료] 현재 위치: '${curMap}'`);
+                        await ensureAutoHuntingAfterRally("돌아가기");
+                        return true;
+                    }
+                    await sleep(150);
+                }
+            }
             isOnRallyTrip = false;
             isChainedRallyJump = false;
             return false;
+        } finally {
+            isReturningViaRally = false;
         }
-
-        const returnBtn = getWorldRallyReturnButton();
-        if (!returnBtn) {
-            isOnRallyTrip = false;
-            return false;
-        }
-
-        const prevMap = getCurrentMapName();
-        const prevPos = getCoords();
-        console.log(`↩️ [월드 랠리 복귀] '돌아가기' 버튼 감지 — 직전 위치로 복귀를 실행합니다.`);
-        await ensureLootPanelClosed(1200);
-        await closeStorageAndWrongPanels();
-
-        for (let attempt = 1; attempt <= 3; attempt++) {
-            if (isAborted(token)) return false;
-            const btn = getWorldRallyReturnButton();
-            if (!btn) break;
-
-            forceClickElement(btn);
-            const waitStart = Date.now();
-            while (Date.now() - waitStart < 4000) {
-                if (isAborted(token)) return false;
-                const curMap = getCurrentMapName();
-                const curPos = getCoords();
-                const movedDist = (prevPos && curPos) ? Math.hypot(curPos.x - prevPos.x, curPos.y - prevPos.y) : 0;
-
-                if ((curMap && curMap !== prevMap) || movedDist > 12 || !getWorldRallyReturnButton()) {
-                    await randomSleep(300, 500);
-                    isOnRallyTrip = false;
-                    isChainedRallyJump = false;
-                    console.log(`✅ [월드 랠리 복귀 완료] 현재 위치: '${curMap}'`);
-                    await ensureAutoHuntingAfterRally("돌아가기");
-                    return true;
-                }
-                await sleep(150);
-            }
-        }
-        isOnRallyTrip = false;
-        isChainedRallyJump = false;
-        return false;
     }
 
     let lastMinimapExpandClick = 0;
@@ -1977,7 +2005,7 @@
             return;
         }
         if (!isMasterBotEnabled) return;
-        if (isRunning || isReturning || isHandlingDeath) return;
+        if (isRunning || isReturning || isHandlingDeath || isReturningViaRally) return;
 
         if (bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index))) {
             console.log("🩺 [워치독 감지] 대기 중인 보스 큐가 멈춰 있어 워커를 재가동합니다.");
@@ -2018,53 +2046,6 @@
         if (bossHuntStartHour === bossHuntEndHour) return true;
         if (bossHuntStartHour < bossHuntEndHour) return cur >= bossHuntStartHour && cur < bossHuntEndHour;
         return cur >= bossHuntStartHour || cur < bossHuntEndHour;
-    }
-
-    // 💡 패치 대응: 보스 '전리품 ' 채팅 로그 + 월드 랠리 UI 상태 변화로 처치 완료 판정
-    async function huntBossAndLoot(timeoutSec = 300, token = runToken) {
-        await setAutoHunting(true);
-        const startTime = Date.now();
-        const targetInfo = BOSS_TARGETS[currentBossIndex];
-        let sawActiveRallyCard = !!getWorldRallyJoinButton(targetInfo?.name || "");
-        let missingCardStreak = 0;
-
-        while (Date.now() - startTime < timeoutSec * 1000) {
-            await sleep(500);
-            if (token !== runToken || isHandlingDeath || document.querySelector('div.death-overlay')) return "dead";
-
-            if (defeatedBosses.has(currentBossIndex)) {
-                await randomSleep(500, 800);
-                return true;
-            }
-
-            if (getWorldRallyReturnButton()) {
-                markBossDefeated(currentBossIndex, "'돌아가기' 버튼 활성화");
-                await randomSleep(500, 800);
-                return true;
-            }
-
-            const currentCard = getWorldRallyJoinButton(targetInfo?.name || "");
-            if (currentCard) {
-                sawActiveRallyCard = true;
-                missingCardStreak = 0;
-            } else if (sawActiveRallyCard && Date.now() - startTime > 75000) {
-                missingCardStreak++;
-                if (missingCardStreak >= 4) {
-                    markBossDefeated(currentBossIndex, "월드 랠리 카드 종료");
-                    return true;
-                }
-            }
-
-            const curTier = getBossTier(currentBossIndex);
-            if (curTier > 1 &&
-                bossQueue.some(b => getBossTier(b.index) < curTier && !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index))) {
-                console.log(`  -> [긴급 탈출] 상위 우선순위 보스 출현으로 현재 보스(${curTier}순위) 취소`);
-                return "urgent_switch";
-            }
-        }
-
-        setBossCooldown(currentBossIndex, 5 * 60 * 1000);
-        return false;
     }
 
     async function executeBossQueueWorker() {
@@ -2237,8 +2218,7 @@
 
                 currentBossIndex = -1;
 
-                // 💡 1번 보스 종료 후 '돌아가기' 버튼이 떠 있으면 먼저 눌러서 슬롯을 비워야 2번 보스 '전투 참여' 버튼이 활성화됨
-                if (getWorldRallyReturnButton()) {
+                if (getWorldRallyReturnButton() && !isChainedRallyJump) {
                     await tryReturnViaRally(myToken);
                     await randomSleep(400, 700);
                 } else {
@@ -2362,32 +2342,11 @@
         let revivedInPlace = false;
 
         if (deadBoss !== -1 && isOnBossMap && !defeatedBosses.has(deadBoss)) {
-            console.log(`💀 [보스전 사망] '${deadBossInfo.name}' 처치/전리품('전리품 ' 메시지 또는 랠리 종료) 시까지 최대 180초 대기합니다.`);
+            console.log(`💀 [보스전 사망] '${deadBossInfo.name}' 전리품('전리품 ' 메시지) 시까지 최대 180초 대기합니다.`);
             const start = Date.now();
             while (Date.now() - start < 180000) {
                 await sleep(1000);
                 if (defeatedBosses.has(deadBoss)) {
-                    await sleep(1200);
-                    break;
-                }
-                const returnCard = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card')).find(
-                    card => (card.querySelector('.world-rally-caption strong')?.innerText.trim() || "").includes("돌아가기")
-                );
-                if (returnCard) {
-                    markBossDefeated(deadBoss, "사망 중 '돌아가기' 카드 전환");
-                    await sleep(1200);
-                    break;
-                }
-                const joinCard = Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card')).find(
-                    card => {
-                        const lbl = card.querySelector('.world-rally-join-label');
-                        const lblText = (lbl ? lbl.innerText : card.innerText || "").trim();
-                        const cap = card.querySelector('.world-rally-caption strong')?.innerText.trim() || "";
-                        return (card.classList.contains('is-join') || isRallyJoinLabelText(lblText)) && cap.includes(deadBossInfo.name);
-                    }
-                );
-                if (!joinCard && Date.now() - start > 15000) {
-                    markBossDefeated(deadBoss, "사망 중 랠리 카드 종료");
                     await sleep(1000);
                     break;
                 }
@@ -2644,7 +2603,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.45</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.47</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3170,13 +3129,21 @@
             processedMessages.delete(firstKey);
         }
 
+        // 3. 채팅에서 '전리품 ' 확인 시 처치 확정 + 돌아가기 버튼 클릭 트리거 (실제 랠리/보스 전투 중일 때만 동작)
         if (isBossLootFeedItem(node)) {
             const activeIdx = activeDeathBossIndex !== -1 ? activeDeathBossIndex : currentBossIndex;
-            if (activeIdx !== -1 || isHandlingDeath) {
+            if (activeIdx !== -1 || isOnRallyTrip || isHandlingDeath) {
                 lastBossLootTimestamp = Date.now();
-                console.log(`🎁 [보스 전리품 감지] "${text}"`);
+                console.log(`🎁 [보스 전리품 감지] "${text}" — 돌아가기 버튼을 실행합니다.`);
                 if (activeIdx !== -1) {
                     markBossDefeated(activeIdx, "채팅 '전리품 ' 메시지 감지");
+                }
+                if (!isHandlingDeath && !isReturningViaRally && getWorldRallyReturnButton()) {
+                    setTimeout(() => {
+                        if (!isHandlingDeath && !isReturningViaRally && getWorldRallyReturnButton()) {
+                            tryReturnViaRally();
+                        }
+                    }, 200);
                 }
             }
             return;
@@ -3242,26 +3209,42 @@
     }
 
     const observer = new MutationObserver((mutations) => {
-        checkAndHandleDeath();
-        scanWorldRallyJoinSlot();
-        for (const m of mutations) {
+        let shouldCheckDeath = false;
+        let shouldScanRally = false;
+
+        for (let i = 0; i < mutations.length; i++) {
+            const m = mutations[i];
             if (m.type === 'attributes') {
                 const target = m.target;
                 if (target && target.nodeType === 1 && target.closest?.('.world-rally-slot')) {
-                    scanWorldRallyJoinSlot();
+                    shouldScanRally = true;
+                } else if (target && target.nodeType === 1 && (target.classList?.contains('death-overlay') || target.closest?.('.death-overlay'))) {
+                    shouldCheckDeath = true;
                 }
                 continue;
             }
-            for (const n of m.addedNodes) {
-                if (n.nodeType === 1) {
-                    if (n.classList && (n.classList.contains('is-world_event') || n.classList.contains('is-system') || n.classList.contains('is-loot'))) {
-                        handleChatFeedItem(n);
-                    } else {
-                        n.querySelectorAll?.('.chat-feed-item.is-world_event, .chat-feed-item.is-system, .chat-feed-item.is-loot')?.forEach(handleChatFeedItem);
-                    }
+
+            for (let j = 0; j < m.addedNodes.length; j++) {
+                const n = m.addedNodes[j];
+                if (n.nodeType !== 1) continue;
+
+                if (n.classList?.contains('death-overlay') || n.querySelector?.('div.death-overlay')) {
+                    shouldCheckDeath = true;
+                }
+                if (n.closest?.('.world-rally-slot') || n.querySelector?.('.world-rally-slot')) {
+                    shouldScanRally = true;
+                }
+
+                if (n.classList && (n.classList.contains('is-world_event') || n.classList.contains('is-system') || n.classList.contains('is-loot'))) {
+                    handleChatFeedItem(n);
+                } else if (n.querySelector) {
+                    n.querySelectorAll('.chat-feed-item.is-world_event, .chat-feed-item.is-system, .chat-feed-item.is-loot').forEach(handleChatFeedItem);
                 }
             }
         }
+
+        if (shouldCheckDeath) checkAndHandleDeath();
+        if (shouldScanRally) scanWorldRallyJoinSlot();
     });
     observer.observe(document.body, {
         childList: true,
@@ -3284,6 +3267,7 @@
         joinedRallyBosses.clear();
         isOnRallyTrip = false;
         isChainedRallyJump = false;
+        isReturningViaRally = false;
         currentBossIndex = -1;
         activeDeathBossIndex = -1;
         isRunning = false;
@@ -3337,5 +3321,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.45 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.47 로딩 완료!");
 })();
