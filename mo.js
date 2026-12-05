@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.49
+// @name         모닥 온라인 자동화 v4.50
 // @namespace    http://tampermonkey.net/
-// @version      4.49
+// @version      4.50
 // @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 전체 감시 후 전리품/공략 성공 시 돌아가기 복귀
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -2603,7 +2603,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.49</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.50</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3129,30 +3129,40 @@
             processedMessages.delete(firstKey);
         }
 
-        // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 돌아가기 버튼 즉시 실행
+        // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 짧은 여유 대기 후 돌아가기 실행
         if (isBossLootFeedItem(node)) {
             const activeIdx = activeDeathBossIndex !== -1 ? activeDeathBossIndex : currentBossIndex;
             if (activeIdx !== -1 || isOnRallyTrip || isHandlingDeath) {
                 lastBossLootTimestamp = Date.now();
-                console.log(`🎁 [보스 전리품 감지] "${text}" — 돌아가기 버튼을 실행합니다.`);
+                console.log(`🎁 [보스 전리품 감지] "${text}" — 1.5초 후 돌아가기 버튼을 실행합니다.`);
                 if (activeIdx !== -1) {
                     markBossDefeated(activeIdx, "채팅 '전리품 ' 메시지 감지");
                 }
-                if (!isHandlingDeath && !isReturningViaRally && getWorldRallyReturnButton()) {
-                    tryReturnViaRally();
+                if (!isHandlingDeath && !isReturningViaRally) {
+                    setTimeout(async () => {
+                        if (isHandlingDeath || isReturningViaRally) return;
+                        if (getWorldRallyReturnButton()) {
+                            await tryReturnViaRally();
+                        }
+                    }, 1500);
                 }
             }
             return;
         }
 
-        // 2. 채팅에서 '[소식] ... 공략 성공!' 확인 시 보스 처치 확정 및 복귀 시도
+        // 2. 채팅에서 '[소식] ... 공략 성공!' 확인 시 보스 처치 확정 (전리품 로그 대기 또는 소식 기준 복귀)
         if (text.includes("공략 성공!")) {
             const matchedSuccess = Object.entries(BOSS_TARGETS).find(([_, b]) => text.includes(b.name));
             if (matchedSuccess) {
                 const sIdx = parseInt(matchedSuccess[0], 10);
                 markBossDefeated(sIdx, "채팅 '공략 성공!' 소식 감지");
-                if ((sIdx === currentBossIndex || isOnRallyTrip) && !isHandlingDeath && !isReturningViaRally && getWorldRallyReturnButton()) {
-                    tryReturnViaRally();
+                if ((sIdx === currentBossIndex || isOnRallyTrip) && !isHandlingDeath && !isReturningViaRally) {
+                    setTimeout(async () => {
+                        if (isHandlingDeath || isReturningViaRally) return;
+                        if (getWorldRallyReturnButton()) {
+                            await tryReturnViaRally();
+                        }
+                    }, 1500);
                 }
             }
             return;
@@ -3347,5 +3357,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.49 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.50 로딩 완료!");
 })();
