@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.50
+// @name         모닥 온라인 자동화 v4.51
 // @namespace    http://tampermonkey.net/
-// @version      4.50
-// @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 전체 감시 후 전리품/공략 성공 시 돌아가기 복귀
+// @version      4.51
+// @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 전체 감시 후 전리품/공략 성공 시 돌아가기 복귀 및 상태 고착 복구
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -1999,6 +1999,12 @@
         lastRallyScanTime = 0;
         scanWorldRallyJoinSlot();
 
+        if (isHandlingDeath && !document.querySelector('div.death-overlay')) {
+            console.warn("🩺 [워치독 복구] 잔류된 isHandlingDeath 플래그를 초기화합니다.");
+            isHandlingDeath = false;
+            activeDeathBossIndex = -1;
+        }
+
         if (document.querySelector('div.death-overlay') && !isHandlingDeath) {
             console.log("🩺 [워치독 감지] 방치된 사망 창을 발견하여 부활 루틴을 실행합니다.");
             checkAndHandleDeath();
@@ -2304,6 +2310,12 @@
 
         console.log(`📥 [큐 등록 완료] [${bossIndex}] ${bossName} (${tier}순위) / 대기열 ${bossQueue.length}개`);
 
+        if (isHandlingDeath && !document.querySelector('div.death-overlay')) {
+            console.warn("⚠️ [상태 복구] 사망 창이 없는데 사망 처리 플래그가 남아 있어 해제합니다.");
+            isHandlingDeath = false;
+            activeDeathBossIndex = -1;
+        }
+
         if (isRunning && currentBossIndex !== -1 && tier < getBossTier(currentBossIndex)) {
             runToken++;
         } else if (isReturning) {
@@ -2334,85 +2346,90 @@
         isOnRallyTrip = false;
         isChainedRallyJump = false;
 
-        const deadBoss = currentBossIndex;
-        activeDeathBossIndex = deadBoss;
-        const deadBossInfo = deadBoss !== -1 ? BOSS_TARGETS[deadBoss] : null;
-        const isOnBossMap = deadBossInfo?.map && getCurrentMapName().includes(deadBossInfo.map);
-        const deathWaitStart = Date.now();
-        let revivedInPlace = false;
+        try {
+            const deadBoss = currentBossIndex;
+            activeDeathBossIndex = deadBoss;
+            const deadBossInfo = deadBoss !== -1 ? BOSS_TARGETS[deadBoss] : null;
+            const isOnBossMap = deadBossInfo?.map && getCurrentMapName().includes(deadBossInfo.map);
+            const deathWaitStart = Date.now();
+            let revivedInPlace = false;
 
-        if (deadBoss !== -1 && isOnBossMap && !defeatedBosses.has(deadBoss)) {
-            console.log(`💀 [보스전 사망] '${deadBossInfo.name}' 처치/전리품('공략 성공!' 또는 '전리품 ' 메시지) 시까지 최대 180초 대기합니다.`);
-            const start = Date.now();
-            while (Date.now() - start < 180000) {
-                await sleep(1000);
-                if (defeatedBosses.has(deadBoss)) {
+            if (deadBoss !== -1 && isOnBossMap && !defeatedBosses.has(deadBoss)) {
+                console.log(`💀 [보스전 사망] '${deadBossInfo.name}' 처치/전리품('공략 성공!' 또는 '전리품 ' 메시지) 시까지 최대 180초 대기합니다.`);
+                const start = Date.now();
+                while (Date.now() - start < 180000) {
                     await sleep(1000);
-                    break;
+                    if (defeatedBosses.has(deadBoss)) {
+                        await sleep(1000);
+                        break;
+                    }
+                    if (!document.querySelector('div.death-overlay') && !defeatedBosses.has(deadBoss)) {
+                        revivedInPlace = true;
+                        break;
+                    }
                 }
-                if (!document.querySelector('div.death-overlay') && !defeatedBosses.has(deadBoss)) {
-                    revivedInPlace = true;
-                    break;
-                }
+            } else if (deadBoss !== -1) {
+                console.log(`💀 [이동 중 사망] 보스 맵 도착 전 사망 확인 — 즉시 마을로 부활합니다.`);
             }
-        } else if (deadBoss !== -1) {
-            console.log(`💀 [이동 중 사망] 보스 맵 도착 전 사망 확인 — 즉시 마을로 부활합니다.`);
-        }
 
-        activeDeathBossIndex = -1;
+            activeDeathBossIndex = -1;
 
-        if (revivedInPlace && deadBoss !== -1 && !defeatedBosses.has(deadBoss) && getCurrentMapName().includes(deadBossInfo.map)) {
-            console.log(`✨ [현장 부활 감지] '${deadBossInfo.name}' 미처치 상태이므로 마을 복귀 없이 보스 전투를 이어갑니다.`);
+            if (revivedInPlace && deadBoss !== -1 && !defeatedBosses.has(deadBoss) && getCurrentMapName().includes(deadBossInfo.map)) {
+                console.log(`✨ [현장 부활 감지] '${deadBossInfo.name}' 미처치 상태이므로 마을 복귀 없이 보스 전투를 이어갑니다.`);
+                isHandlingDeath = false;
+                currentBossIndex = deadBoss;
+                if (!isRunning) {
+                    executeBossQueueWorker();
+                }
+                return;
+            }
+
+            for (let i = 0; i < 5; i++) {
+                const overlay = document.querySelector('div.death-overlay');
+                if (!overlay) break;
+                const btn = Array.from(overlay.querySelectorAll('button')).find(b => b.innerText.includes("마을로 돌아가기"));
+                if (btn) {
+                    forceClickElement(btn);
+                }
+                await sleep(800);
+            }
+
+            const myToken = ++runToken;
+            const arrivedTown = await waitForMap("모닥 마을", 15, myToken, true);
+            if (!arrivedTown) {
+                await smartReturnTown(myToken);
+            }
+
+            const settleStart = Date.now();
+            while (Date.now() - settleStart < 2500) {
+                if (getCoords()) break;
+                await sleep(150);
+            }
+            await sleep(600);
+            await ensureLootPanelClosed(3000);
+            await closeStorageAndWrongPanels();
+            simulateKey('Escape');
+
             isHandlingDeath = false;
-            currentBossIndex = deadBoss;
-            if (!isRunning) {
+            currentBossIndex = -1;
+
+            const hasPendingBoss = bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index) && (isMasterBotEnabled || getBossTier(b.index) === 1));
+            const recentLoot = lastBossLootTimestamp > deathWaitStart;
+
+            if (hasPendingBoss) {
                 executeBossQueueWorker();
+            } else if (isMasterBotEnabled && (recentLoot || deadBoss === -1 || defeatedBosses.has(deadBoss))) {
+                console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
+                await returnToDefaultHuntingGround();
+            } else if (isMasterBotEnabled) {
+                console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
+                await returnToDefaultHuntingGround();
+            } else {
+                console.log("  -> [부활 완료] 전체 기능 OFF 상태이므로 마을에서 대기합니다.");
             }
-            return;
-        }
-
-        for (let i = 0; i < 5; i++) {
-            const overlay = document.querySelector('div.death-overlay');
-            if (!overlay) break;
-            const btn = Array.from(overlay.querySelectorAll('button')).find(b => b.innerText.includes("마을로 돌아가기"));
-            if (btn) {
-                forceClickElement(btn);
-            }
-            await sleep(800);
-        }
-
-        const myToken = ++runToken;
-        const arrivedTown = await waitForMap("모닥 마을", 15, myToken, true);
-        if (!arrivedTown) {
-            await smartReturnTown(myToken);
-        }
-
-        const settleStart = Date.now();
-        while (Date.now() - settleStart < 2500) {
-            if (getCoords()) break;
-            await sleep(150);
-        }
-        await sleep(600);
-        await ensureLootPanelClosed(3000);
-        await closeStorageAndWrongPanels();
-        simulateKey('Escape');
-
-        isHandlingDeath = false;
-        currentBossIndex = -1;
-
-        const hasPendingBoss = bossQueue.some(b => !defeatedBosses.has(b.index) && !isBossOnCooldown(b.index) && (isMasterBotEnabled || getBossTier(b.index) === 1));
-        const recentLoot = lastBossLootTimestamp > deathWaitStart;
-
-        if (hasPendingBoss) {
-            executeBossQueueWorker();
-        } else if (isMasterBotEnabled && (recentLoot || deadBoss === -1 || defeatedBosses.has(deadBoss))) {
-            console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
-            await returnToDefaultHuntingGround();
-        } else if (isMasterBotEnabled) {
-            console.log("  -> [부활 완료] 잔여 보스가 없으므로 기본 사냥터로 복귀합니다.");
-            await returnToDefaultHuntingGround();
-        } else {
-            console.log("  -> [부활 완료] 전체 기능 OFF 상태이므로 마을에서 대기합니다.");
+        } finally {
+            isHandlingDeath = false;
+            activeDeathBossIndex = -1;
         }
     }
 
@@ -2603,7 +2620,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.50</span>
+                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.51</span>
                 <div>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
@@ -3129,12 +3146,12 @@
             processedMessages.delete(firstKey);
         }
 
-        // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 짧은 여유 대기 후 돌아가기 실행
+        // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 딜레이 후 돌아가기 실행
         if (isBossLootFeedItem(node)) {
             const activeIdx = activeDeathBossIndex !== -1 ? activeDeathBossIndex : currentBossIndex;
             if (activeIdx !== -1 || isOnRallyTrip || isHandlingDeath) {
                 lastBossLootTimestamp = Date.now();
-                console.log(`🎁 [보스 전리품 감지] "${text}" — 1.5초 후 돌아가기 버튼을 실행합니다.`);
+                console.log(`🎁 [보스 전리품 감지] "${text}" — 잠시 후 돌아가기 버튼을 실행합니다.`);
                 if (activeIdx !== -1) {
                     markBossDefeated(activeIdx, "채팅 '전리품 ' 메시지 감지");
                 }
@@ -3144,13 +3161,13 @@
                         if (getWorldRallyReturnButton()) {
                             await tryReturnViaRally();
                         }
-                    }, 1500);
+                    }, 1500); // 💡 원하는 딜레이(ms)로 조절 (예: 1500 = 1.5초)
                 }
             }
             return;
         }
 
-        // 2. 채팅에서 '[소식] ... 공략 성공!' 확인 시 보스 처치 확정 (전리품 로그 대기 또는 소식 기준 복귀)
+        // 2. 채팅에서 '[소식] ... 공략 성공!' 확인 시 보스 처치 확정 및 딜레이 후 복귀 시도
         if (text.includes("공략 성공!")) {
             const matchedSuccess = Object.entries(BOSS_TARGETS).find(([_, b]) => text.includes(b.name));
             if (matchedSuccess) {
@@ -3162,7 +3179,7 @@
                         if (getWorldRallyReturnButton()) {
                             await tryReturnViaRally();
                         }
-                    }, 1500);
+                    }, 1500); // 💡 원하는 딜레이(ms)로 조절 (예: 1800 = 1.8초)
                 }
             }
             return;
@@ -3357,5 +3374,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.50 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.51 로딩 완료!");
 })();
