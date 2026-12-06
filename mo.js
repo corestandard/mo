@@ -925,7 +925,7 @@
         return null;
     }
 
-    // 💡 포탈 이동 (경유지 선행 통과 후 포탈 도착 및 F키 실패 시 미세 이동 재시도)
+    // 💡 포탈 이동 (경유지 선행 통과 후 X축 이동+F -> Y축 이동+F 순차 미세 보정)
     async function traversePortalStep(step, token = runToken, watchBossIdx = -1) {
         if (isAborted(token, watchBossIdx)) return false;
 
@@ -939,44 +939,21 @@
             }
         }
 
-        const microOffsets = [
+        const axisMicroSteps = [
             { dx: 0, dy: 0 },
             { dx: 1.2, dy: 0 },
-            { dx: -1.2, dy: 0 },
             { dx: 0, dy: 1.2 },
+            { dx: -1.2, dy: 0 },
             { dx: 0, dy: -1.2 },
-            { dx: 1.5, dy: 1.2 },
-            { dx: -1.5, dy: -1.2 },
-            { dx: 1.5, dy: -1.2 }
+            { dx: 1.6, dy: 0 },
+            { dx: 0, dy: 1.6 },
+            { dx: -1.6, dy: 0 },
+            { dx: 0, dy: -1.6 }
         ];
 
-        let unreachableStreak = 0;
-
-        for (let attempt = 1; attempt <= 8; attempt++) {
+        const tryPressPortalKey = async () => {
             if (isAborted(token, watchBossIdx)) return false;
             if (getCurrentMapName().includes(step.to)) return true;
-
-            const off = microOffsets[(attempt - 1) % microOffsets.length];
-            const goalX = step.portal.x + off.dx;
-            const goalY = step.portal.y + off.dy;
-            const rx = attempt === 1 ? 1.8 : 1.1;
-            const ry = attempt === 1 ? 1.6 : 1.0;
-
-            await ensureMount(3, token);
-            const arrived = await glideToTarget(goalX, goalY, rx, ry, 10, token, watchBossIdx);
-            if (isAborted(token, watchBossIdx)) return false;
-            if (arrived === "rally_ready") return "rally_ready";
-
-            if (!arrived) {
-                unreachableStreak++;
-                if (unreachableStreak >= 2) {
-                    console.warn(`  -> [포탈 중단] '${step.to}' 포탈 좌표에 도달할 수 없어 이동을 중단합니다.`);
-                    return false;
-                }
-                continue;
-            }
-            unreachableStreak = 0;
-            await sleep(80);
 
             if (document.querySelector('section.loot-panel')) {
                 await ensureLootPanelClosed(600);
@@ -993,8 +970,60 @@
                 }
                 await sleep(100);
             }
+            return false;
+        };
 
-            console.log(`  -> [포탈 재시도 ${attempt}/8] '${step.to}' 포탈 미세 이동 (${off.dx >= 0 ? '+' : ''}${off.dx}, ${off.dy >= 0 ? '+' : ''}${off.dy}) 후 F키 재시도`);
+        let unreachableStreak = 0;
+
+        for (let attempt = 1; attempt <= axisMicroSteps.length; attempt++) {
+            if (isAborted(token, watchBossIdx)) return false;
+            if (getCurrentMapName().includes(step.to)) return true;
+
+            const off = axisMicroSteps[attempt - 1];
+            const rx = attempt === 1 ? 1.8 : 1.1;
+            const ry = attempt === 1 ? 1.6 : 1.0;
+
+            // 1. X축 기준 목표 이동 후 F 시도
+            const goalX = step.portal.x + off.dx;
+            const baseY = step.portal.y;
+            await ensureMount(3, token);
+            const movedX = await glideToTarget(goalX, baseY, rx, ry, 10, token, watchBossIdx);
+            if (isAborted(token, watchBossIdx)) return false;
+            if (movedX === "rally_ready") return "rally_ready";
+
+            if (!movedX) {
+                unreachableStreak++;
+                if (unreachableStreak >= 2) {
+                    console.warn(`  -> [포탈 중단] '${step.to}' 포탈 X축 좌표에 도달할 수 없어 이동을 중단합니다.`);
+                    return false;
+                }
+            } else {
+                unreachableStreak = 0;
+                await sleep(70);
+                if (await tryPressPortalKey()) return true;
+            }
+
+            // 2. X축 시도로 안 넘어가면 Y축 오프셋 적용 후 F 재시도
+            const goalY = step.portal.y + off.dy;
+            await ensureMount(3, token);
+            const movedY = await glideToTarget(goalX, goalY, rx, ry, 10, token, watchBossIdx);
+            if (isAborted(token, watchBossIdx)) return false;
+            if (movedY === "rally_ready") return "rally_ready";
+
+            if (!movedY) {
+                unreachableStreak++;
+                if (unreachableStreak >= 2) {
+                    console.warn(`  -> [포탈 중단] '${step.to}' 포탈 Y축 좌표에 도달할 수 없어 이동을 중단합니다.`);
+                    return false;
+                }
+                continue;
+            }
+
+            unreachableStreak = 0;
+            await sleep(70);
+            if (await tryPressPortalKey()) return true;
+
+            console.log(`  -> [포탈 축 보정 ${attempt}/${axisMicroSteps.length}] '${step.to}' (dx:${off.dx}, dy:${off.dy}) X->Y 순차 F키 재시도 완료`);
         }
 
         return false;
