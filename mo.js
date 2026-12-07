@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.51
+// @name         모닥 온라인 자동화 v4.52
 // @namespace    http://tampermonkey.net/
-// @version      4.51
-// @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 전체 감시 후 전리품/공략 성공 시 돌아가기 복귀 및 상태 고착 복구
+// @version      4.52
+// @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 후 전리품/공략 성공 복귀·포탈 축 순차 보정·접기 상태 전체 ON/OFF
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -2576,7 +2576,7 @@
         };
     }
 
-    // 💡 설정 UI (마스터 ON/OFF + 보스/정비/사냥터 + 경유지 관리 배치)
+    // 💡 설정 UI (헤더 전체 ON/OFF + 보스/정비/사냥터 + 경유지 관리 배치)
     function createSettingsUI() {
         if (document.getElementById('modak-bot-settings-ui')) return;
         const panel = document.createElement('div');
@@ -2648,21 +2648,16 @@
         const isAnyMaintOn = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
 
         panel.innerHTML = `
-            <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;">
-                <span style="pointer-events:none;">🛠️ 모닥 온라인 자동화 v4.51</span>
-                <div>
+            <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;gap:6px;">
+                <span style="pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛠️ 모닥 온라인 v4.52</span>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <button id="toggle-master-btn" title="전체 기능 ON/OFF (접기 상태에서도 사용 가능)" style="padding:2px 8px;font-size:11px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
+                        ${isMasterBotEnabled ? 'ON' : 'OFF'}
+                    </button>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 4px;">[접기]</span>
                 </div>
             </div>
             <div id="bot-content" style="padding:12px 14px;">
-                <!-- ⚡ 전체 기능 마스터 스위치 -->
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 8px;margin-bottom:10px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:5px;">
-                    <span style="font-size:12px;font-weight:bold;color:#fff;">⚡ 전체 기능 작동:</span>
-                    <button id="toggle-master-btn" style="padding:3px 10px;font-size:11px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
-                        ${isMasterBotEnabled ? 'ON' : 'OFF'}
-                    </button>
-                </div>
-
                 <div id="bot-sub-controls" style="opacity:${isMasterBotEnabled ? '1' : '0.45'};pointer-events:${isMasterBotEnabled ? 'auto' : 'none'};">
                     <!-- 🎯 보스 설정 그룹 -->
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -2788,7 +2783,9 @@
 
         const masterBtn = panel.querySelector('#toggle-master-btn');
         const subControlsEl = panel.querySelector('#bot-sub-controls');
-        masterBtn.onclick = async () => {
+        masterBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+        masterBtn.onclick = async (e) => {
+            e.stopPropagation();
             isMasterBotEnabled = !isMasterBotEnabled;
             localStorage.setItem('modak_master_bot_enabled', isMasterBotEnabled);
             masterBtn.style.background = isMasterBotEnabled ? '#1565c0' : '#616161';
@@ -3116,6 +3113,7 @@
         const toggleBtn = panel.querySelector('#bot-toggle');
         const content = panel.querySelector('#bot-content');
         let collapsed = false;
+        toggleBtn.addEventListener('mousedown', (e) => e.stopPropagation());
         toggleBtn.onclick = () => {
             collapsed = !collapsed;
             content.style.display = collapsed ? 'none' : 'block';
@@ -3190,7 +3188,7 @@
                         if (getWorldRallyReturnButton()) {
                             await tryReturnViaRally();
                         }
-                    }, 1500); // 💡 원하는 딜레이(ms)로 조절 (예: 1500 = 1.5초)
+                    }, 1500);
                 }
             }
             return;
@@ -3208,7 +3206,7 @@
                         if (getWorldRallyReturnButton()) {
                             await tryReturnViaRally();
                         }
-                    }, 1500); // 💡 원하는 딜레이(ms)로 조절 (예: 1800 = 1.8초)
+                    }, 1500);
                 }
             }
             return;
@@ -3403,5 +3401,5 @@
     window.testRallyJoin = tryJoinBossViaRally;
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.51 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.52 로딩 완료!");
 })();
