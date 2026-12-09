@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.52
+// @name         모닥 온라인 자동화 v4.53
 // @namespace    http://tampermonkey.net/
-// @version      4.52
-// @description  모닥 온라인 랠리 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 후 전리품/공략 성공 복귀·포탈 축 순차 보정·접기 상태 전체 ON/OFF
+// @version      4.53
+// @description  모닥 온라인 랠리 출현 50초 대기 후 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 복귀·포탈 축 순차 보정·보관함 빈칸 한도 예치
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -276,6 +276,9 @@
     let isChainedRallyJump = false;
     let isReturningViaRally = false;
     const joinedRallyBosses = new Set();
+    // 💡 보스 출현 예고(60초 전) 감지 시각 기록 — 전투 합류 시 50초 경과 대기용
+    const bossSpawnNoticeAt = new Map();
+    const RALLY_JOIN_WAIT_AFTER_NOTICE_MS = 50000;
 
     let runToken = 0;
     let activeWorkerId = 0;
@@ -406,11 +409,42 @@
         return null;
     }
 
-    // 1. 전투 참여 -> 해당 보스 맵 도착 및 돌아가기 카드 전환 확인 -> 자동 사냥 ON
-    async function tryJoinBossViaRally(bossIndex, token = runToken) {
+    // 💡 출현 예고(60초 전) 이후 50초(출현 약 10초 전)가 될 때까지 대기
+    async function waitUntilRallyJoinWindow(bossIndex, token = runToken, immediateIfNoNotice = false) {
+        const noticeAt = bossSpawnNoticeAt.get(Number(bossIndex));
+        if (!noticeAt) {
+            if (immediateIfNoNotice) return true;
+            return true;
+        }
+
+        const targetJoinTime = noticeAt + RALLY_JOIN_WAIT_AFTER_NOTICE_MS;
+        const remainMs = targetJoinTime - Date.now();
+        if (remainMs <= 0) return true;
+
+        console.log(`⏳ [합류 대기] '${BOSS_TARGETS[bossIndex]?.name || "보스"}' 출현 약 10초 전(${(remainMs / 1000).toFixed(1)}초 후)에 전투 합류를 실행합니다.`);
+        let lastLogSec = Math.ceil(remainMs / 1000);
+
+        while (Date.now() < targetJoinTime) {
+            if (isAborted(token, bossIndex)) return false;
+            const leftMs = targetJoinTime - Date.now();
+            const leftSec = Math.max(0, Math.ceil(leftMs / 1000));
+            if (leftSec > 0 && leftSec !== lastLogSec && leftSec % 10 === 0) {
+                lastLogSec = leftSec;
+                console.log(`  -> [합류 카운트다운] '${BOSS_TARGETS[bossIndex]?.name || "보스"}' 합류까지 약 ${leftSec}초 남음...`);
+            }
+            await sleep(Math.min(250, Math.max(50, leftMs)));
+        }
+        return true;
+    }
+
+    // 1. 전투 참여(50초 대기 후) -> 해당 보스 맵 도착 및 돌아가기 카드 전환 확인 -> 자동 사냥 ON
+    async function tryJoinBossViaRally(bossIndex, token = runToken, immediateIfNoNotice = false) {
         const targetInfo = BOSS_TARGETS[bossIndex];
         if (!targetInfo) return false;
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return false;
+
+        const windowOk = await waitUntilRallyJoinWindow(bossIndex, token, immediateIfNoNotice);
+        if (!windowOk || isAborted(token, bossIndex)) return false;
 
         let rally = null;
         const appearWaitStart = Date.now();
@@ -444,6 +478,7 @@
                 if (curMap.includes(targetInfo.map) && (movedDist > 8 || hasReturnCard || !getWorldRallyJoinButton(targetInfo.name))) {
                     await randomSleep(250, 400);
                     joinedRallyBosses.add(bossIndex);
+                    bossSpawnNoticeAt.delete(Number(bossIndex));
                     if (isOnRallyTrip) {
                         isChainedRallyJump = true;
                     }
@@ -1595,7 +1630,21 @@
         await closeReforgePanel();
     }
 
-    // 💡 [보관함 자동 예치 루틴]
+    // 💡 보관함 남은 빈칸 개수 파싱 (.storage-transfer-summary > span "보관함 빈칸 N")[cite: 9]
+    function getStorageFreeSlots(storagePanel) {
+        const root = storagePanel || document.querySelector('section.storage-panel') || document;
+        const spans = Array.from(root.querySelectorAll('.storage-transfer-summary span, span'));
+        for (const sp of spans) {
+            const txt = (sp.innerText || sp.textContent || '').trim();
+            const m = txt.match(/보관함\s*빈칸\s*(\d+)/);
+            if (m) {
+                return parseInt(m[1], 10);
+            }
+        }
+        return null;
+    }
+
+    // 💡 [보관함 자동 예치 루틴 — 남은 빈칸만큼만 선택]
     async function visitStorageAndDeposit(token = runToken) {
         if (isAborted(token) || hasHighPriorityBossInQueue()) return;
 
@@ -1696,20 +1745,42 @@
             return;
         }
 
+        const freeSlots = getStorageFreeSlots(storagePanel);
+        if (freeSlots !== null) {
+            console.log(`  -> [보관함 용량 확인] 남은 빈칸: ${freeSlots}칸 / 가방 아이템: ${itemSlots.length}개`);
+            if (freeSlots <= 0) {
+                console.log("  -> [보관함 건너뜀] 보관함 빈칸이 0칸이므로 예치를 건너뜁니다.");
+                await closeStoragePanel();
+                return;
+            }
+        }
+
+        const maxSelectCount = freeSlots !== null ? Math.min(itemSlots.length, freeSlots) : itemSlots.length;
+        let selectedTotal = itemSlots.filter(s => s.getAttribute('aria-checked') === 'true').length;
         let checkedCount = 0;
+
         for (const slot of itemSlots) {
             if (isAborted(token) || hasHighPriorityBossInQueue()) {
                 await closeStoragePanel();
                 return;
             }
+            if (selectedTotal >= maxSelectCount) break;
+
             if (slot.getAttribute('aria-checked') !== 'true') {
                 forceClickElement(slot);
+                selectedTotal++;
                 checkedCount++;
                 await randomSleep(70, 140);
             }
         }
-        console.log(`  -> [아이템 선택] 가방 아이템 ${checkedCount}개 선택 완료`);
+        console.log(`  -> [아이템 선택] 빈칸 한도(${maxSelectCount}개) 내 ${selectedTotal}개 선택 완료 (신규 ${checkedCount}개)`);
         await randomSleep(350, 550);
+
+        if (selectedTotal <= 0) {
+            console.log("  -> [보관함 건너뜀] 선택된 아이템이 없습니다.");
+            await closeStoragePanel();
+            return;
+        }
 
         let depositBtn = null;
         const depositWaitStart = Date.now();
@@ -2131,14 +2202,14 @@
                     await setAutoHunting(false);
                     if (isStaleWorker()) break;
 
-                    let joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
+                    let joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken, false);
                     if (isStaleWorker()) break;
 
                     let mapOk = joinedViaRally ? true : await navigateToMap(targetInfo.map, myToken, bossIndex);
                     if (isStaleWorker()) break;
 
                     if (mapOk === "rally_ready") {
-                        joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
+                        joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken, true);
                         if (isStaleWorker()) break;
                         mapOk = joinedViaRally ? true : await navigateToMap(targetInfo.map, myToken, bossIndex);
                         if (isStaleWorker()) break;
@@ -2167,14 +2238,14 @@
                             if (isStaleWorker()) break;
 
                             if (wpOk === "rally_ready") {
-                                joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
+                                joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken, true);
                                 arrivedBoss = joinedViaRally;
                             } else {
                                 const glideRes = wpOk
                                     ? await glideToTarget(targetInfo.x, targetInfo.y, 3.2, 2.5, 20, myToken, bossIndex)
                                     : false;
                                 if (glideRes === "rally_ready") {
-                                    joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
+                                    joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken, true);
                                     arrivedBoss = joinedViaRally;
                                 } else {
                                     arrivedBoss = glideRes;
@@ -2413,12 +2484,13 @@
                 return;
             }
 
-            for (let i = 0; i < 5; i++) {
+            for (let i = 0; i < 8; i++) {
                 const overlay = document.querySelector('div.death-overlay');
                 if (!overlay) break;
-                const btn = Array.from(overlay.querySelectorAll('button')).find(b => b.innerText.includes("마을로 돌아가기"));
-                if (btn) {
-                    forceClickElement(btn);
+                const btn = document.querySelector('.death-overlay button');
+                if (btn && !btn.disabled && !btn.hasAttribute('disabled')) {
+                    console.log(`⛪ [부활 버튼 클릭 ${i + 1}/8]`);
+                    btn.click();
                 }
                 await sleep(800);
             }
@@ -2649,7 +2721,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;gap:6px;">
-                <span style="pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛠️ 모닥 온라인 v4.52</span>
+                <span style="pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛠️ 모닥 온라인 v4.53</span>
                 <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                     <button id="toggle-master-btn" title="전체 기능 ON/OFF (접기 상태에서도 사용 가능)" style="padding:2px 8px;font-size:11px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
                         ${isMasterBotEnabled ? 'ON' : 'OFF'}
@@ -3252,6 +3324,9 @@
             // 새 출현 메시지가 왔으므로 이전 회차 처치/합류 기록 초기화
             defeatedBosses.delete(bIdx);
             joinedRallyBosses.delete(bIdx);
+            if (/60\s*초\s*후/.test(text)) {
+                bossSpawnNoticeAt.set(bIdx, Date.now());
+            }
 
             console.log(`[출현 감지] [${bIdx}] ${bName}`);
             if (!getBossEnabledStatus(bIdx)) {
@@ -3345,6 +3420,7 @@
         BROKEN_BOSS_MAPS.clear();
         BOSS_COOLDOWN_UNTIL.clear();
         joinedRallyBosses.clear();
+        bossSpawnNoticeAt.clear();
         isOnRallyTrip = false;
         isChainedRallyJump = false;
         isReturningViaRally = false;
@@ -3365,7 +3441,7 @@
         const myToken = ++runToken;
         console.log(`🧪 [보스 이동 전용 테스트] [${bossIndex}] ${targetInfo.name} (${targetInfo.map}) 이동 시작...`);
 
-        const joined = await tryJoinBossViaRally(bossIndex, myToken);
+        const joined = await tryJoinBossViaRally(bossIndex, myToken, true);
         const mapOk = joined ? true : await navigateToMap(targetInfo.map, myToken, -1);
         if (!mapOk || myToken !== runToken) {
             console.log(`❌ [테스트 실패/중단] 맵 이동 실패 (${targetInfo.map})`);
@@ -3398,8 +3474,8 @@
     window.testShop = visitShopAndSellItems;
     window.testBlacksmith = visitBlacksmithAndEnhance;
     window.testStorage = visitStorageAndDeposit;
-    window.testRallyJoin = tryJoinBossViaRally;
+    window.testRallyJoin = (bossIndex, token = runToken) => tryJoinBossViaRally(bossIndex, token, true);
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.52 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.53 로딩 완료!");
 })();
