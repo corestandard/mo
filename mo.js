@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.66
+// @name         모닥 온라인 자동화 v4.68
 // @namespace    http://tampermonkey.net/
-// @version      4.66
+// @version      4.68
 // @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 상점/강화/보관함 정비)
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -12,9 +12,11 @@
 (function() {
     'use strict';
 
-    const BOT_VERSION = "4.66";
-    const DEBUG_HELPERS = true;
+    const BOT_VERSION = "4.68";
+    const DEBUG_HELPERS = false;
     const WRONG_PANEL_SELECTOR = 'section.job-panel, [aria-labelledby="promotion-title"], section.shop-panel, .dialogue-box';
+    const ALL_WRONG_NPC_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}, button[aria-label="강화소 닫기"]`;
+    const NON_REFORGE_WRONG_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}`;
     const CAMP_ORDER = [
         "모닥 마을",
         "왕성",
@@ -291,6 +293,7 @@
 
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const randomSleep = (minMs, maxMs) => new Promise(r => setTimeout(r, Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs));
+    const isDead = () => Boolean(document.querySelector('div.death-overlay'));
 
     function resetRunState() {
         runToken++;
@@ -311,19 +314,37 @@
         return cur >= bossHuntStartHour || cur < bossHuntEndHour;
     }
 
-    function shouldEngageBoss(bossIndex) {
+    function shouldEngageBoss(bossIndex, logReason = false) {
         if (!isMasterBotEnabled) return false;
         const target = BOSS_TARGETS[bossIndex];
+        const bossName = target?.name || "대상";
         if (!target) return false;
 
         if (target.kind === "raid") {
-            if (!isRaidHuntingEnabled) return false;
-            return isScheduledBossAllowedNow(bossIndex);
+            if (!isRaidHuntingEnabled) {
+                if (logReason) console.log(`⏭️ [출동 스킵: 레이드 자동 사냥 OFF] [${bossIndex}] ${bossName}`);
+                return false;
+            }
+            if (!isScheduledBossAllowedNow(bossIndex)) {
+                if (logReason) console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName}`);
+                return false;
+            }
+            return true;
         }
 
-        if (!getBossEnabledStatus(bossIndex)) return false;
-        if (!isBossHuntingEnabled) return false;
-        return isCurrentTimeInBossRange();
+        if (!getBossEnabledStatus(bossIndex)) {
+            if (logReason) console.log(`⏭️ [출동 스킵: 월보 OFF] [${bossIndex}] ${bossName}`);
+            return false;
+        }
+        if (!isBossHuntingEnabled) {
+            if (logReason) console.log(`⏭️ [출동 스킵: 보스 자동 사냥 OFF] [${bossIndex}] ${bossName}`);
+            return false;
+        }
+        if (!isCurrentTimeInBossRange()) {
+            if (logReason) console.log(`⏰ [출동 스킵: 사냥 시간대 밖] [${bossIndex}] ${bossName} (현재 ${new Date().getHours()}시 / 설정 ${bossHuntStartHour}~${bossHuntEndHour}시)`);
+            return false;
+        }
+        return true;
     }
 
     // 💡 [표준 키보드 이벤트 발생기]
@@ -395,7 +416,7 @@
     }
 
     async function ensureAutoHuntingAfterRally(contextLabel = "") {
-        if (isHandlingDeath || document.querySelector('div.death-overlay')) return;
+        if (isHandlingDeath || isDead()) return;
         if (!isAutoHuntingActive()) {
             console.log(`⚔️ [자동 사냥 ON] ${contextLabel ? `${contextLabel} 후 ` : ''}자동 사냥이 꺼져 있어 활성화합니다.`);
             await setAutoHunting(true);
@@ -410,7 +431,7 @@
     }
 
     function getWorldRallyReturnButton() {
-        if (document.querySelector('div.death-overlay')) return null;
+        if (isDead()) return null;
 
         const cards = getRallyCards();
         for (let i = 0; i < cards.length; i++) {
@@ -528,7 +549,7 @@
 
         while (Date.now() - startTime < timeoutSec * 1000) {
             await sleep(500);
-            if (token !== runToken || isHandlingDeath || document.querySelector('div.death-overlay')) return;
+            if (token !== runToken || isHandlingDeath || isDead()) return;
 
             if (defeatedBosses.has(currentBossIndex)) {
                 await randomSleep(300, 500);
@@ -579,6 +600,16 @@
         } finally {
             isReturningViaRally = false;
         }
+    }
+
+    function scheduleRallyReturn() {
+        if (isHandlingDeath || isReturningViaRally) return;
+        setTimeout(async () => {
+            if (isHandlingDeath || isReturningViaRally) return;
+            if (getWorldRallyReturnButton()) {
+                await tryReturnViaRally();
+            }
+        }, 1500);
     }
 
     let lastMinimapExpandClick = 0;
@@ -989,6 +1020,22 @@
         return null;
     }
 
+    function findNearestCampRoute(mapName, direction = "from") {
+        if (CAMPFIRES[mapName]) return { camp: mapName, path: [] };
+        let bestCamp = null;
+        let bestPath = null;
+        for (const campMap of CAMP_ORDER) {
+            const p = direction === "to"
+                ? findPathBetweenMaps(mapName, campMap)
+                : findPathBetweenMaps(campMap, mapName);
+            if (p && (!bestPath || p.length < bestPath.length)) {
+                bestPath = p;
+                bestCamp = campMap;
+            }
+        }
+        return bestPath ? { camp: bestCamp, path: bestPath } : null;
+    }
+
     // 💡 포탈 이동 (경유지 선행 통과 후 X축 이동+F -> Y축 이동+F 순차 미세 보정)
     async function traversePortalStep(step, token = runToken, watchBossIdx = -1) {
         if (isAborted(token, watchBossIdx)) return false;
@@ -1093,6 +1140,15 @@
         return false;
     }
 
+    async function walkSteps(steps, token, watchBossIdx) {
+        for (const step of steps) {
+            const ok = await traversePortalStep(step, token, watchBossIdx);
+            if (ok === "rally_ready") return "rally_ready";
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     // 💡 [스마트 라우팅 엔진 - 포탈 직행(2회 이하) vs 캠프파이어 워프 비용 비교]
     async function navigateToMap(targetMap, token = runToken, watchBossIdx = -1) {
         if (isAborted(token, watchBossIdx)) return false;
@@ -1108,51 +1164,18 @@
         console.log(`🗺️ [스마트 라우팅 시작] '${curMap}' ➔ '${targetMap}'`);
 
         const walkPath = findPathBetweenMaps(curMap, targetMap);
-
-        let pathToStartCamp = null;
-        if (CAMPFIRES[curMap]) {
-            pathToStartCamp = [];
-        } else {
-            for (const campMap of CAMP_ORDER) {
-                const p = findPathBetweenMaps(curMap, campMap);
-                if (p && (!pathToStartCamp || p.length < pathToStartCamp.length)) {
-                    pathToStartCamp = p;
-                }
-            }
-        }
-
-        let bestTargetCamp = null;
-        let pathFromTargetCamp = null;
-        if (CAMPFIRES[targetMap]) {
-            bestTargetCamp = targetMap;
-            pathFromTargetCamp = [];
-        } else {
-            for (const campMap of CAMP_ORDER) {
-                const p = findPathBetweenMaps(campMap, targetMap);
-                if (p && (!pathFromTargetCamp || p.length < pathFromTargetCamp.length)) {
-                    pathFromTargetCamp = p;
-                    bestTargetCamp = campMap;
-                }
-            }
-        }
+        const startCampRoute = findNearestCampRoute(curMap, "to");
+        const targetCampRoute = findNearestCampRoute(targetMap, "from");
 
         const walkCost = walkPath ? walkPath.length : Infinity;
-        const warpCost = (pathToStartCamp && pathFromTargetCamp)
-            ? (pathToStartCamp.length + 1.2 + pathFromTargetCamp.length)
+        const warpCost = (startCampRoute && targetCampRoute)
+            ? (startCampRoute.path.length + 1.2 + targetCampRoute.path.length)
             : Infinity;
 
         if (walkPath && (walkPath.length <= 2 || walkCost <= warpCost)) {
             console.log(`  -> [포탈 직행] 캠프파이어 없이 포탈 ${walkPath.length}회 경유로 최단 이동합니다.`);
-            let walkOk = true;
-            for (const step of walkPath) {
-                const ok = await traversePortalStep(step, token, watchBossIdx);
-                if (ok === "rally_ready") return "rally_ready";
-                if (!ok) {
-                    walkOk = false;
-                    break;
-                }
-            }
-            if (walkOk) return true;
+            const walkOk = await walkSteps(walkPath, token, watchBossIdx);
+            if (walkOk === "rally_ready" || walkOk) return walkOk;
             if (targetMap === "모닥 마을") {
                 console.log("  -> [포탈 직행 실패] 비상 마을 귀환(B)으로 전환합니다.");
                 return await smartReturnTown(token);
@@ -1161,16 +1184,9 @@
         }
 
         console.log(`  -> [캠프파이어 워프] 원거리 이동 (도보 ${walkCost}회 vs 워프 경로)`);
-        if (pathToStartCamp) {
-            let campWalkOk = true;
-            for (const step of pathToStartCamp) {
-                const ok = await traversePortalStep(step, token, watchBossIdx);
-                if (ok === "rally_ready") return "rally_ready";
-                if (!ok) {
-                    campWalkOk = false;
-                    break;
-                }
-            }
+        if (startCampRoute) {
+            const campWalkOk = await walkSteps(startCampRoute.path, token, watchBossIdx);
+            if (campWalkOk === "rally_ready") return "rally_ready";
             if (!campWalkOk) {
                 if (targetMap === "모닥 마을") {
                     console.log("  -> [캠프파이어 이동 실패] 비상 마을 귀환(B)으로 전환합니다.");
@@ -1188,7 +1204,8 @@
 
         if (isAborted(token, watchBossIdx)) return false;
 
-        if (bestTargetCamp) {
+        if (targetCampRoute) {
+            const bestTargetCamp = targetCampRoute.camp;
             if (curMap !== bestTargetCamp) {
                 const ok = await interactWithLocalCampfire(token);
                 if (!ok) return false;
@@ -1206,24 +1223,15 @@
                 }
             }
 
-            for (const step of pathFromTargetCamp) {
-                const ok = await traversePortalStep(step, token, watchBossIdx);
-                if (ok === "rally_ready") return "rally_ready";
-                if (!ok) return false;
-            }
-            return true;
+            return await walkSteps(targetCampRoute.path, token, watchBossIdx);
         }
 
         return false;
     }
 
     // 💡 마을 NPC 공통 오픈 루프 (이동 -> F키 -> 패널/조건 확인 -> 오작동 창 닫고 재시도)
-    async function openNpcPanel({ pos, label, closeSelector, checkReady, token, ignoreWrongSelector = "" }) {
+    async function openNpcPanel({ pos, label, closeSelector, checkReady, token, wrongSelector = ALL_WRONG_NPC_SELECTORS }) {
         await ensureMount(3, token);
-
-        const wrongCheckSelectors = ['section.storage-panel', WRONG_PANEL_SELECTOR, 'button[aria-label="강화소 닫기"]']
-            .filter(sel => sel !== ignoreWrongSelector)
-            .join(', ');
 
         for (let attempt = 1; attempt <= 4; attempt++) {
             if (isAborted(token)) return null;
@@ -1245,7 +1253,7 @@
                     return ready;
                 }
 
-                if (document.querySelector(wrongCheckSelectors) ||
+                if (document.querySelector(wrongSelector) ||
                     document.getElementsByClassName("waypoint-destination").length > 0) {
                     console.log(`  -> [${label} 오인식 ${attempt}/4] 다른 창이 열려 닫고 재시도합니다.`);
                     await closeStorageAndWrongPanels();
@@ -1265,41 +1273,51 @@
         return null;
     }
 
-    async function checkInventorySlotCount() {
-        await closeStorageAndWrongPanels();
+    async function prepareTownNpcVisit(label, token) {
+        const inTown = await navigateToMap("모닥 마을", token);
+        if (!inTown || inTown === "rally_ready") {
+            console.log(`  -> [${label} 건너뜀] 모닥 마을 이동 중단/실패`);
+            return false;
+        }
+        return !isAborted(token);
+    }
 
-        const isInventoryOpen = () => {
-            return !!document.querySelector('.equipment-inventory[aria-label*="가방"], .inventory-heading-count');
-        };
+    async function toggleInventoryState(wantOpen, maxAttempts = 3) {
+        const isInventoryOpen = () =>
+            Boolean(document.querySelector('.equipment-inventory[aria-label*="가방"], .inventory-heading-count'));
 
-        for (let attempt = 1; attempt <= 3; attempt++) {
-            if (isInventoryOpen()) break;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (isInventoryOpen() === wantOpen) return true;
 
-            if (window.focus) window.focus();
-            document.body.focus?.();
-            await sleep(150);
+            if (wantOpen) {
+                if (window.focus) window.focus();
+                document.body.focus?.();
+                await sleep(150);
+            }
 
             simulateKey('i', 120);
 
-            const openWaitStart = Date.now();
-            while (Date.now() - openWaitStart < 1000) {
-                if (isInventoryOpen()) break;
+            const waitStart = Date.now();
+            while (Date.now() - waitStart < (wantOpen ? 1000 : 900)) {
+                if (isInventoryOpen() === wantOpen) return true;
                 await sleep(100);
             }
 
-            if (isInventoryOpen()) {
-                console.log(`🎒 [인벤토리 열림 확인] (${attempt}차 시도 성공)`);
-                break;
-            } else {
-                console.log(`⚠️ [인벤토리 미반응] 재시도 중... (${attempt}/3)`);
+            if (wantOpen) {
+                console.log(`⚠️ [인벤토리 미반응] 재시도 중... (${attempt}/${maxAttempts})`);
             }
         }
+        return isInventoryOpen() === wantOpen;
+    }
 
-        if (!isInventoryOpen()) {
+    async function checkInventorySlotCount() {
+        await closeStorageAndWrongPanels();
+
+        if (!await toggleInventoryState(true, 3)) {
             console.log("❌ [인벤토리 오픈 실패] 슬롯 확인 건너뜀");
             return null;
         }
-
+        console.log("🎒 [인벤토리 열림 확인]");
         await sleep(250);
 
         let count = null;
@@ -1316,21 +1334,8 @@
             }
         }
 
-        for (let closeAttempt = 1; closeAttempt <= 3; closeAttempt++) {
-            if (!isInventoryOpen()) break;
-
-            simulateKey('i', 120);
-
-            const closeWaitStart = Date.now();
-            while (Date.now() - closeWaitStart < 900) {
-                if (!isInventoryOpen()) break;
-                await sleep(100);
-            }
-
-            if (!isInventoryOpen()) {
-                console.log("🎒 [인벤토리 닫힘 확인 완료]");
-                break;
-            }
+        if (await toggleInventoryState(false, 3)) {
+            console.log("🎒 [인벤토리 닫힘 확인 완료]");
         }
 
         lastInventoryCheckTime = Date.now();
@@ -1344,15 +1349,8 @@
             return;
         }
 
-        const displayGrades = shopSellGrades.join(', ');
-
-        console.log(`\n🏪 [상점 방문] 선택 등급(${displayGrades}) 판매를 위해 모닥 마을 상점으로 이동합니다.`);
-        const inTown = await navigateToMap("모닥 마을", token);
-        if (!inTown || inTown === "rally_ready") {
-            console.log("  -> [상점 건너뜀] 모닥 마을 이동 중단/실패");
-            return;
-        }
-        if (isAborted(token)) return;
+        console.log(`\n🏪 [상점 방문] 선택 등급(${shopSellGrades.join(', ')}) 판매를 위해 모닥 마을 상점으로 이동합니다.`);
+        if (!await prepareTownNpcVisit("상점", token)) return;
 
         const shopCloseSelector = 'section.shop-panel button[aria-label="상점 닫기"], button[aria-label="상점 닫기"]';
         const closeShopPanel = () => closePanelBySelector(shopCloseSelector);
@@ -1443,16 +1441,9 @@
 
     // 💡 모닥 마을 대장장이 +1~+9 선택형 자동 강화 루틴
     async function visitBlacksmithAndEnhance(token = runToken) {
-        if (isAborted(token)) return;
-
         const targetLabel = `+${autoEnhanceTargetLevel}`;
         console.log(`\n🔨 [대장장이 방문] ${targetLabel} 자동 강화를 위해 대장장이로 이동합니다.`);
-        const inTown = await navigateToMap("모닥 마을", token);
-        if (!inTown || inTown === "rally_ready") {
-            console.log("  -> [대장장이 건너뜀] 모닥 마을 이동 중단/실패");
-            return;
-        }
-        if (isAborted(token)) return;
+        if (!await prepareTownNpcVisit("대장장이", token)) return;
 
         const reforgeCloseSelector = 'button[aria-label="강화소 닫기"]';
         const closeReforgePanel = () => closePanelBySelector(reforgeCloseSelector);
@@ -1463,7 +1454,7 @@
             closeSelector: reforgeCloseSelector,
             checkReady: () => Array.from(document.querySelectorAll('button[role="tab"]')).find(t => (t.textContent || "").includes("자동 강화")) || null,
             token,
-            ignoreWrongSelector: reforgeCloseSelector
+            wrongSelector: NON_REFORGE_WRONG_SELECTORS
         });
         if (!autoTabBtn) return;
 
@@ -1610,15 +1601,8 @@
 
     // 💡 [보관함 자동 예치 루틴 — 남은 빈칸만큼만 선택]
     async function visitStorageAndDeposit(token = runToken) {
-        if (isAborted(token)) return;
-
         console.log("\n📦 [보관함 방문] 가방에 남은 아이템을 보관하기 위해 모닥 마을 보관함으로 이동합니다.");
-        const inTown = await navigateToMap("모닥 마을", token);
-        if (!inTown || inTown === "rally_ready") {
-            console.log("  -> [보관함 건너뜀] 모닥 마을 이동 중단/실패");
-            return;
-        }
-        if (isAborted(token)) return;
+        if (!await prepareTownNpcVisit("보관함", token)) return;
 
         const storageCloseSelector = 'button[aria-label="보관함 닫기"]';
         const closeStoragePanel = () => closePanelBySelector(storageCloseSelector);
@@ -1990,12 +1974,12 @@
     setInterval(async () => {
         scanWorldRallyJoinSlot();
 
-        if (isHandlingDeath && !document.querySelector('div.death-overlay')) {
+        if (isHandlingDeath && !isDead()) {
             console.warn("🩺 [워치독 복구] 잔류된 isHandlingDeath 플래그를 초기화합니다.");
             isHandlingDeath = false;
         }
 
-        if (document.querySelector('div.death-overlay') && !isHandlingDeath) {
+        if (isDead() && !isHandlingDeath) {
             console.log("🩺 [워치독 감지] 방치된 사망 창을 발견하여 부활 루틴을 실행합니다.");
             checkAndHandleDeath();
             return;
@@ -2003,10 +1987,7 @@
         if (!isMasterBotEnabled) return;
         if (isEngagingBoss || isReturning || isHandlingDeath || isReturningViaRally) return;
 
-        if (hasActiveBoss()) {
-            console.log("🩺 [워치독 감지] 출동이 멈춰 있어 재가동합니다.");
-            runBossEngagement(currentBossIndex);
-        } else if (getWorldRallyReturnButton()) {
+        if (getWorldRallyReturnButton()) {
             console.log("🩺 [워치독 감지] 월드 랠리 '돌아가기' 버튼이 남아 있어 복귀를 실행합니다.");
             await returnToDefaultHuntingGround();
         }
@@ -2113,37 +2094,13 @@
             console.log(`⏭️ [출동 스킵: 쿨다운] [${bossIndex}] ${bossName}`);
             return;
         }
-
-        if (target.kind === "raid") {
-            if (!isRaidHuntingEnabled) {
-                console.log(`⏭️ [출동 스킵: 레이드 자동 사냥 OFF] [${bossIndex}] ${bossName}`);
-                return;
-            }
-            if (!isScheduledBossAllowedNow(bossIndex)) {
-                console.log(`⏰ [정시 레이드 시간 미체크] [${bossIndex}] ${bossName}`);
-                return;
-            }
-        } else {
-            if (!getBossEnabledStatus(bossIndex)) {
-                console.log(`⏭️ [출동 스킵: 월보 OFF] [${bossIndex}] ${bossName}`);
-                return;
-            }
-            if (!isBossHuntingEnabled) {
-                console.log(`⏭️ [출동 스킵: 보스 자동 사냥 OFF] [${bossIndex}] ${bossName}`);
-                return;
-            }
-            if (!isCurrentTimeInBossRange()) {
-                console.log(`⏰ [출동 스킵: 사냥 시간대 밖] [${bossIndex}] ${bossName} (현재 ${new Date().getHours()}시 / 설정 ${bossHuntStartHour}~${bossHuntEndHour}시)`);
-                return;
-            }
-        }
-
+        if (!shouldEngageBoss(bossIndex, true)) return;
         if (currentBossIndex === bossIndex && isEngagingBoss) return;
 
         currentBossIndex = bossIndex;
         console.log(`📥 [출동 대상 지정] [${bossIndex}] ${bossName} (${target.kind === "raid" ? "레이드" : "월보"})`);
 
-        if (isHandlingDeath && !document.querySelector('div.death-overlay')) {
+        if (isHandlingDeath && !isDead()) {
             console.warn("⚠️ [상태 복구] 사망 창이 없는데 사망 처리 플래그가 남아 있어 해제합니다.");
             isHandlingDeath = false;
         }
@@ -2158,8 +2115,7 @@
 
     async function checkAndHandleDeath() {
         if (!isMasterBotEnabled && currentBossIndex === -1) return;
-        if (isHandlingDeath) return;
-        if (!document.querySelector('div.death-overlay')) return;
+        if (isHandlingDeath || !isDead()) return;
 
         isHandlingDeath = true;
         resetRunState();
@@ -2180,7 +2136,7 @@
                         await sleep(1000);
                         break;
                     }
-                    if (!document.querySelector('div.death-overlay') && !defeatedBosses.has(deadBoss)) {
+                    if (!isDead()) {
                         revivedInPlace = true;
                         break;
                     }
@@ -2189,7 +2145,7 @@
                 console.log(`💀 [이동 중 사망] 대상 맵 도착 전 사망 확인 — 즉시 마을로 부활합니다.`);
             }
 
-            if (revivedInPlace && deadBoss !== -1 && !defeatedBosses.has(deadBoss) && getCurrentMapName().includes(deadBossInfo.map)) {
+            if (revivedInPlace && !defeatedBosses.has(deadBoss)) {
                 console.log(`✨ [현장 부활 감지] '${deadBossInfo.name}' 미처치 상태이므로 마을 복귀 없이 전투를 이어갑니다.`);
                 isHandlingDeath = false;
                 runBossEngagement(deadBoss);
@@ -2197,8 +2153,7 @@
             }
 
             for (let i = 0; i < 8; i++) {
-                const overlay = document.querySelector('div.death-overlay');
-                if (!overlay) break;
+                if (!isDead()) break;
                 const btn = document.querySelector('.death-overlay button');
                 if (btn && !btn.disabled && !btn.hasAttribute('disabled')) {
                     console.log(`⛪ [부활 버튼 클릭 ${i + 1}/8]`);
@@ -2306,18 +2261,14 @@
                 console.log(`[레이드 시간 설정] [${idx}] ${BOSS_TARGETS[idx]?.name} ${String(h).padStart(2, '0')}:00 ➔ ${e.target.checked ? '출동' : '제외'}`);
             };
         });
-        modal.querySelector('#raid-all-on').onclick = () => {
+        const setAllRaidSched = (val) => {
             modal.querySelectorAll('.raid-sched-chk').forEach(c => {
-                c.checked = true;
-                setBossScheduleEnabled(c.dataset.idx, c.dataset.hour, true);
+                c.checked = val;
+                setBossScheduleEnabled(c.dataset.idx, c.dataset.hour, val);
             });
         };
-        modal.querySelector('#raid-all-off').onclick = () => {
-            modal.querySelectorAll('.raid-sched-chk').forEach(c => {
-                c.checked = false;
-                setBossScheduleEnabled(c.dataset.idx, c.dataset.hour, false);
-            });
-        };
+        modal.querySelector('#raid-all-on').onclick = () => setAllRaidSched(true);
+        modal.querySelector('#raid-all-off').onclick = () => setAllRaidSched(false);
     }
 
     // 💡 월보 선택 모달 UI
@@ -2371,12 +2322,22 @@
         modal.querySelectorAll('.boss-chk').forEach(c => {
             c.onchange = (e) => setBossEnabledStatus(e.target.dataset.idx, e.target.checked);
         });
-        modal.querySelector('#boss-all-on').onclick = () => {
-            modal.querySelectorAll('.boss-chk').forEach(c => { c.checked = true; setBossEnabledStatus(c.dataset.idx, true); });
+        const setAllBoss = (val) => {
+            modal.querySelectorAll('.boss-chk').forEach(c => {
+                c.checked = val;
+                setBossEnabledStatus(c.dataset.idx, val);
+            });
         };
-        modal.querySelector('#boss-all-off').onclick = () => {
-            modal.querySelectorAll('.boss-chk').forEach(c => { c.checked = false; setBossEnabledStatus(c.dataset.idx, false); });
-        };
+        modal.querySelector('#boss-all-on').onclick = () => setAllBoss(true);
+        modal.querySelector('#boss-all-off').onclick = () => setAllBoss(false);
+    }
+
+    function buildRangeOptions(start, end, step, selectedVal, formatter) {
+        let html = '';
+        for (let v = start; v <= end; v += step) {
+            html += `<option value="${v}" ${selectedVal === v ? 'selected' : ''}>${formatter(v)}</option>`;
+        }
+        return html;
     }
 
     // 💡 설정 UI (레이드 자동 사냥 / 보스 자동 사냥 + 보스 전용 사냥 시간대 + 정비 + 사냥터)
@@ -2409,22 +2370,11 @@
             ${posStyle}
         `;
 
-        let startH = '', endH = '';
-        for (let h = 0; h <= 24; h++) {
-            const lbl = `${String(h).padStart(2, '0')}:00`;
-            startH += `<option value="${h}" ${bossHuntStartHour === h ? 'selected' : ''}>${lbl}</option>`;
-            endH += `<option value="${h}" ${bossHuntEndHour === h ? 'selected' : ''}>${lbl}</option>`;
-        }
-
-        let enhanceOptionsHTML = '';
-        for (let lv = 1; lv <= 9; lv++) {
-            enhanceOptionsHTML += `<option value="${lv}" ${autoEnhanceTargetLevel === lv ? 'selected' : ''}>+${lv}</option>`;
-        }
-
-        let slotOptionsHTML = '';
-        for (let s = 30; s <= 90; s += 10) {
-            slotOptionsHTML += `<option value="${s}" ${shopSellSlotThreshold === s ? 'selected' : ''}>${s}칸↑</option>`;
-        }
+        const hourFmt = (h) => `${String(h).padStart(2, '0')}:00`;
+        const startH = buildRangeOptions(0, 24, 1, bossHuntStartHour, hourFmt);
+        const endH = buildRangeOptions(0, 24, 1, bossHuntEndHour, hourFmt);
+        const enhanceOptionsHTML = buildRangeOptions(1, 9, 1, autoEnhanceTargetLevel, (lv) => `+${lv}`);
+        const slotOptionsHTML = buildRangeOptions(30, 90, 10, shopSellSlotThreshold, (s) => `${s}칸↑`);
 
         const intervalChoices = [
             { val: 0, label: "사용안함" },
@@ -2696,6 +2646,17 @@
             customControlsEl.style.display = 'flex';
         };
 
+        const updateActiveGround = (mutator, logPrefix = "") => {
+            const customs = loadCustomHuntingGrounds();
+            const target = customs.find(g => g.id === selectedHuntingGround);
+            if (!target) return;
+            const nextList = mutator(customs, target);
+            if (!nextList) return;
+            saveCustomHuntingGrounds(nextList);
+            renderGroundOptions();
+            if (logPrefix) console.log(`${logPrefix} '${target.name}'`);
+        };
+
         renderGroundOptions();
 
         panel.querySelector('#add-ground-btn').onclick = () => {
@@ -2763,51 +2724,34 @@
         };
 
         panel.querySelector('#clear-waypoint-btn').onclick = () => {
-            const customs = loadCustomHuntingGrounds();
-            const target = customs.find(g => g.id === selectedHuntingGround);
-            if (!target || !target.entryPath || target.entryPath.length === 0) return;
-
-            if (!confirm(`'${target.name}'에 등록된 경유지 ${target.entryPath.length}개를 모두 초기화할까요?`)) return;
-
-            target.entryPath = [];
-            saveCustomHuntingGrounds(customs);
-            renderGroundOptions();
-            console.log(`🧹 [경유지 초기화] '${target.name}' 경유지 삭제 완료`);
+            updateActiveGround((customs, target) => {
+                if (!target.entryPath || target.entryPath.length === 0) return null;
+                if (!confirm(`'${target.name}'에 등록된 경유지 ${target.entryPath.length}개를 모두 초기화할까요?`)) return null;
+                target.entryPath = [];
+                return customs;
+            }, "🧹 [경유지 초기화]");
         };
 
         panel.querySelector('#rename-ground-btn').onclick = () => {
-            const customs = loadCustomHuntingGrounds();
-            const target = customs.find(g => g.id === selectedHuntingGround);
-            if (!target) return;
-
-            const newName = prompt(`사냥터 이름을 수정합니다.\n(${target.map}: ${target.x}, ${target.y})`, target.name);
-            if (newName === null) return;
-            const trimmed = newName.trim();
-            if (!trimmed) return;
-
-            target.name = trimmed;
-            saveCustomHuntingGrounds(customs);
-            renderGroundOptions();
-            console.log(`✏️ [사냥터 이름 수정] '${trimmed}'`);
+            updateActiveGround((customs, target) => {
+                const newName = prompt(`사냥터 이름을 수정합니다.\n(${target.map}: ${target.x}, ${target.y})`, target.name);
+                if (newName === null) return null;
+                const trimmed = newName.trim();
+                if (!trimmed) return null;
+                target.name = trimmed;
+                return customs;
+            }, "✏️ [사냥터 이름 수정]");
         };
 
         panel.querySelector('#delete-ground-btn').onclick = () => {
-            const customs = loadCustomHuntingGrounds();
-            const target = customs.find(g => g.id === selectedHuntingGround);
-            if (!target) return;
-
-            if (!confirm(`저장된 사냥터 '${target.name}'을(를) 삭제하시겠습니까?`)) return;
-
-            const updated = customs.filter(g => g.id !== selectedHuntingGround);
-            saveCustomHuntingGrounds(updated);
-            selectedHuntingGround = updated.length > 0 ? updated[0].id : "";
-            if (selectedHuntingGround) {
-                localStorage.setItem('modak_default_ground', selectedHuntingGround);
-            } else {
-                localStorage.removeItem('modak_default_ground');
-            }
-            renderGroundOptions();
-            console.log(`🗑️ [커스텀 사냥터 삭제] '${target.name}' 삭제 완료`);
+            updateActiveGround((customs, target) => {
+                if (!confirm(`저장된 사냥터 '${target.name}'을(를) 삭제하시겠습니까?`)) return null;
+                const updated = customs.filter(g => g.id !== selectedHuntingGround);
+                selectedHuntingGround = updated.length > 0 ? updated[0].id : "";
+                if (selectedHuntingGround) localStorage.setItem('modak_default_ground', selectedHuntingGround);
+                else localStorage.removeItem('modak_default_ground');
+                return updated;
+            }, "🗑️ [커스텀 사냥터 삭제]");
         };
 
         const header = panel.querySelector('#bot-header');
@@ -2958,6 +2902,13 @@
 
     // 💡 채팅 감시 (월드 이벤트 출현 예고 + [소식] 공략 성공 + '전리품 ' 로그 + 가방 가득 참 시스템 메시지 감지)
     const processedMessages = new Set();
+    function markAndReturnIfCurrent(bossIdx, reason) {
+        markBossDefeated(bossIdx, reason);
+        if (bossIdx === currentBossIndex) {
+            scheduleRallyReturn();
+        }
+    }
+
     function handleChatFeedItem(node) {
         const textEl = node.querySelector('.chat-msg-text');
         const timeEl = node.querySelector('.chat-msg-time');
@@ -2979,15 +2930,9 @@
             if (currentBossIndex !== -1 || isHandlingDeath) {
                 console.log(`🎁 [전리품 감지] "${text}" — 잠시 후 돌아가기 버튼을 실행합니다.`);
                 if (currentBossIndex !== -1) {
-                    markBossDefeated(currentBossIndex, "채팅 '전리품 ' 메시지 감지");
-                }
-                if (!isHandlingDeath && !isReturningViaRally) {
-                    setTimeout(async () => {
-                        if (isHandlingDeath || isReturningViaRally) return;
-                        if (getWorldRallyReturnButton()) {
-                            await tryReturnViaRally();
-                        }
-                    }, 1500);
+                    markAndReturnIfCurrent(currentBossIndex, "채팅 '전리품 ' 메시지 감지");
+                } else {
+                    scheduleRallyReturn();
                 }
             }
             return;
@@ -2997,16 +2942,7 @@
         if (text.includes("공략 성공!")) {
             const matchedSuccess = BOSS_ENTRIES.find(([_, b]) => text.includes(b.name));
             if (matchedSuccess) {
-                const sIdx = matchedSuccess[0];
-                markBossDefeated(sIdx, "채팅 '공략 성공!' 소식 감지");
-                if (sIdx === currentBossIndex && !isHandlingDeath && !isReturningViaRally) {
-                    setTimeout(async () => {
-                        if (isHandlingDeath || isReturningViaRally) return;
-                        if (getWorldRallyReturnButton()) {
-                            await tryReturnViaRally();
-                        }
-                    }, 1500);
-                }
+                markAndReturnIfCurrent(matchedSuccess[0], "채팅 '공략 성공!' 소식 감지");
             }
             return;
         }
@@ -3055,10 +2991,7 @@
             }
 
             console.log(`[출현 감지] [${bIdx}] ${bName}`);
-            if (!shouldEngageBoss(bIdx)) {
-                console.log(`⏭️ [출현 후 스킵: 조건 미충족] [${bIdx}] ${bName}`);
-                return;
-            }
+            if (!shouldEngageBoss(bIdx, true)) return;
 
             const reactionDelay = Math.floor(Math.random() * 251) + 900;
             setTimeout(() => startBossEngagement(bIdx, bName), reactionDelay);
@@ -3151,7 +3084,7 @@
             console.log(`🧪 [이동 전용 테스트] [${bossIndex}] ${targetInfo.name} (${targetInfo.map}) 이동 시작...`);
 
             const joined = await tryJoinBossViaRally(bossIndex, myToken);
-            const mapOk = joined ? true : await navigateToMap(targetInfo.map, myToken, -1);
+            const mapOk = joined ? true : await navigateToMap(targetInfo.map, myToken);
             if (!mapOk || myToken !== runToken) {
                 console.log(`❌ [테스트 실패/중단] 맵 이동 실패 (${targetInfo.map})`);
                 return false;
