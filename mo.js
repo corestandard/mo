@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.53
+// @name         모닥 온라인 자동화 v4.54
 // @namespace    http://tampermonkey.net/
-// @version      4.53
-// @description  모닥 온라인 랠리 출현 50초 대기 후 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 복귀·포탈 축 순차 보정·보관함 빈칸 한도 예치
+// @version      4.54
+// @description  모닥 온라인 랠리 출현 50초 대기 중 자동 사냥 유지 후 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 복귀·포탈 축 순차 보정·보관함 빈칸 한도 예치
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -455,6 +455,8 @@
             await sleep(200);
         }
         if (!rally) return false;
+
+        await setAutoHunting(false);
 
         for (let attempt = 1; attempt <= 3; attempt++) {
             if (isAborted(token, bossIndex)) return false;
@@ -1630,7 +1632,7 @@
         await closeReforgePanel();
     }
 
-    // 💡 보관함 남은 빈칸 개수 파싱 (.storage-transfer-summary > span "보관함 빈칸 N")[cite: 9]
+    // 💡 보관함 남은 빈칸 개수 파싱 (.storage-transfer-summary > span "보관함 빈칸 N")
     function getStorageFreeSlots(storagePanel) {
         const root = storagePanel || document.querySelector('section.storage-panel') || document;
         const spans = Array.from(root.querySelectorAll('.storage-transfer-summary span, span'));
@@ -2163,7 +2165,6 @@
         const isStaleWorker = () => isHandlingDeath || myWorkerId !== activeWorkerId;
 
         try {
-            await setAutoHunting(false);
             await closeStorageAndWrongPanels();
 
             while (bossQueue.length > 0 || currentBossIndex !== -1) {
@@ -2199,7 +2200,6 @@
                 console.log(`\n=== [보스 출동] [${bossIndex}] ${targetInfo.name} (${bossTier}순위) ${retryCount > 0 ? `(귀환 재시도 ${retryCount}/2)` : ''} ===`);
 
                 try {
-                    await setAutoHunting(false);
                     if (isStaleWorker()) break;
 
                     let joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken, false);
@@ -2721,7 +2721,7 @@
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;gap:6px;">
-                <span style="pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛠️ 모닥 온라인 v4.53</span>
+                <span style="pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🛠️ 모닥 온라인 v4.54</span>
                 <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                     <button id="toggle-master-btn" title="전체 기능 ON/OFF (접기 상태에서도 사용 가능)" style="padding:2px 8px;font-size:11px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
                         ${isMasterBotEnabled ? 'ON' : 'OFF'}
@@ -3477,5 +3477,5 @@
     window.testRallyJoin = (bossIndex, token = runToken) => tryJoinBossViaRally(bossIndex, token, true);
     window.testRallyReturn = tryReturnViaRally;
 
-    console.log("모닥 온라인 자동화 v4.53 로딩 완료!");
+    console.log("모닥 온라인 자동화 v4.54 로딩 완료!");
 })();
