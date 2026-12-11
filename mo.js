@@ -2,7 +2,7 @@
 // @name         모닥 온라인 자동화 v4.60
 // @namespace    http://tampermonkey.net/
 // @version      4.60
-// @description  모닥 온라인 랠리 출현 58초 대기 중 자동 사냥 유지 후 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 복귀·포탈 축 순차 보정·보관함 빈칸 한도 예치
+// @description  모닥 온라인 랠리 출현 56초 대기 중 자동 사냥 유지 후 전투 참여·맵 도착 확인·자동 사냥 ON·채팅 감시 복귀·포탈 축 순차 보정·보관함 빈칸 한도 예치
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -284,9 +284,9 @@
     let isChainedRallyJump = false;
     let isReturningViaRally = false;
     const joinedRallyBosses = new Set();
-    // 💡 보스 출현 예고(60초 전) 감지 시각 기록 — 전투 합류 시 50초 경과 대기용
+    // 💡 보스 출현 예고(60초 전) 감지 시각 기록 — 전투 합류 시 56초 경과 대기용
     const bossSpawnNoticeAt = new Map();
-    const RALLY_JOIN_WAIT_AFTER_NOTICE_MS = 58000;
+    const RALLY_JOIN_WAIT_AFTER_NOTICE_MS = 56000;
 
     // 💡 실행/상태 공통 변수
     let runToken = 0;
