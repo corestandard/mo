@@ -1402,7 +1402,7 @@
         el.dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, init) : new MouseEvent(type, init));
     }
 
-async function clearSlotHover(slot) {
+    async function clearSlotHover(slot) {
         if (!slot) return;
         const icon = slot.querySelector('.item-icon');
         for (const t of [icon, slot].filter(Boolean)) {
@@ -1457,8 +1457,7 @@ async function clearSlotHover(slot) {
                         candidateSig = lastSig;
                         candidateSince = Date.now();
                     } else if (Date.now() - candidateSince >= settleMs) {
-                        return {
-                            ok: true, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: lastSig };
+                        return { ok: true, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: lastSig };
                     }
                 } else {
                     candidateSig = '';
@@ -1468,8 +1467,7 @@ async function clearSlotHover(slot) {
             await sleep(40);
         }
 
-        return {
-            ok: false, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: candidateSig || prevSig };
+        return { ok: false, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: candidateSig || prevSig };
     }
 
     async function clickConfirmSaleButton() {
@@ -2116,6 +2114,10 @@ async function clearSlotHover(slot) {
 
         if (!isAborted(token) && !hasActiveBoss()) {
             await setAutoHunting(true);
+            await sleep(250);
+            if (!isAutoHuntingActive()) {
+                await setAutoHunting(true);
+            }
             console.log("--- [기본 사냥터 안착] 자동 사냥 활성화 ---");
             lastRallyScanBoss = "";
             scanWorldRallyJoinSlot();
@@ -2362,7 +2364,7 @@ async function clearSlotHover(slot) {
                     }
                 }
             } else if (deadBoss !== -1) {
-                console.log(`💀 [이동 중 사망] 대상 맵 도착 전 사망 확인 — 즉시 마을로 부활합니다.`);
+                console.log(`💀 [이동 중 사망] 대상 맵 도착 전 사망 확인 — 부활을 진행합니다.`);
             }
 
             if (revivedInPlace && !defeatedBosses.has(deadBoss)) {
@@ -2372,39 +2374,45 @@ async function clearSlotHover(slot) {
                 return;
             }
 
+            const beforeMap = getCurrentMapName();
             for (let i = 0; i < 8; i++) {
                 if (!isDead()) break;
                 const btn = document.querySelector('.death-overlay button');
                 if (btn && !btn.disabled && !btn.hasAttribute('disabled')) {
-                    console.log(`⛪ [부활 버튼 클릭 ${i + 1}/8]`);
+                    console.log(`⛪ [부활 버튼 클릭 ${i + 1}/8] (클릭 전 맵: ${getCurrentMapName()})`);
                     btn.click();
                 }
                 await sleep(800);
             }
 
-            const myToken = ++runToken;
-            const arrivedTown = await waitForMap("모닥 마을", 15, myToken, true);
-            if (!arrivedTown) {
-                await smartReturnTown(myToken);
-            }
-
+            // 부활 후 존 전환 안정화 대기 (모닥 마을 또는 직전 사냥터 맵으로 복귀됨)
+            const customs = loadCustomHuntingGrounds();
+            const defaultTarget = customs.find(g => g.id === selectedHuntingGround) || customs[0];
             const settleStart = Date.now();
-            while (Date.now() - settleStart < 2500) {
-                if (getCoords()) break;
-                await sleep(150);
+            while (Date.now() - settleStart < 5000) {
+                const curMap = getCurrentMapName();
+                if (!isDead() && curMap && (curMap === "모닥 마을" || (defaultTarget && curMap === defaultTarget.map) || curMap !== beforeMap)) {
+                    if (getCoords()) break;
+                }
+                await sleep(200);
             }
-            await sleep(600);
+            await sleep(500);
             await closeStorageAndWrongPanels();
             simulateKey('Escape');
+
+            const revivedMap = getCurrentMapName();
+            console.log(`🧭 [사망 창 해제 직후 맵] '${beforeMap}' ➔ '${revivedMap}'`);
 
             isHandlingDeath = false;
             currentBossIndex = -1;
 
             if (isMasterBotEnabled) {
-                console.log("  -> [부활 완료] 기본 사냥터로 복귀합니다.");
-                await returnToDefaultHuntingGround();
+                if (!isReturning && !isEngagingBoss) {
+                    console.log("  -> [부활 완료] 기본 사냥터 복귀 및 자동 사냥 점검을 진행합니다.");
+                    await returnToDefaultHuntingGround();
+                }
             } else {
-                console.log("  -> [부활 완료] 전체 기능 OFF 상태이므로 마을에서 대기합니다.");
+                console.log("  -> [부활 완료] 전체 기능 OFF 상태이므로 대기합니다.");
             }
         } finally {
             isHandlingDeath = false;
