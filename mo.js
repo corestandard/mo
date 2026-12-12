@@ -1402,7 +1402,7 @@
         el.dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, init) : new MouseEvent(type, init));
     }
 
-    async function clearSlotHover(slot) {
+async function clearSlotHover(slot) {
         if (!slot) return;
         const icon = slot.querySelector('.item-icon');
         for (const t of [icon, slot].filter(Boolean)) {
@@ -1411,12 +1411,12 @@
             dispatchHoverEvent(t, 'mouseout', true);
             dispatchHoverEvent(t, 'mouseleave', false);
         }
-        await sleep(80);
+        await sleep(140);
     }
 
     async function readSlotDetailsFromTooltip(slot, prevSig = '') {
         slot.scrollIntoView({ block: 'nearest' });
-        await sleep(50);
+        await sleep(100);
 
         const expected = getSlotItemName(slot);
         const icon = slot.querySelector('.item-icon');
@@ -1428,11 +1428,15 @@
             dispatchHoverEvent(t, 'mouseenter', false);
         }
 
-        const deadline = Date.now() + 1600;
+        const deadline = Date.now() + 2200;
+        const settleMs = 150;
+
         let lastHeading = '';
         let lastOptText = '';
         let lastQuality = null;
         let lastSig = '';
+        let candidateSig = '';
+        let candidateSince = 0;
 
         while (Date.now() < deadline) {
             const details = getActiveItemDetails();
@@ -1444,14 +1448,28 @@
                 lastQuality = detectBaseStatQuality(details);
                 lastSig = `${lastHeading} || ${lastQuality || ''} || ${lastOptText}`;
 
-                if (lastSig && lastSig !== ' ||  || ' && lastSig !== prevSig && (!expected || lastHeading.includes(expected))) {
-                    return { ok: true, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: lastSig };
+                const hasContent = Boolean(lastOptText) || Boolean(lastQuality);
+                const isNewItem = lastSig && lastSig !== ' ||  || ' && lastSig !== prevSig;
+                const nameMatches = !expected || lastHeading.includes(expected);
+
+                if (isNewItem && nameMatches && hasContent) {
+                    if (lastSig !== candidateSig) {
+                        candidateSig = lastSig;
+                        candidateSince = Date.now();
+                    } else if (Date.now() - candidateSince >= settleMs) {
+                        return {
+                            ok: true, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: lastSig };
+                    }
+                } else {
+                    candidateSig = '';
+                    candidateSince = 0;
                 }
             }
-            await sleep(35);
+            await sleep(40);
         }
 
-        return { ok: false, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: prevSig };
+        return {
+            ok: false, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: candidateSig || prevSig };
     }
 
     async function clickConfirmSaleButton() {
