@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.68
+// @name         모닥 온라인 자동화 v4.71
 // @namespace    http://tampermonkey.net/
-// @version      4.68
-// @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 상점/강화/보관함 정비)
+// @version      4.71
+// @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 상점 등급/옵션별 판매, 강화/보관함 정비)
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -12,7 +12,7 @@
 (function() {
     'use strict';
 
-    const BOT_VERSION = "4.68";
+    const BOT_VERSION = "4.71";
     const DEBUG_HELPERS = false;
     const WRONG_PANEL_SELECTOR = 'section.job-panel, [aria-labelledby="promotion-title"], section.shop-panel, .dialogue-box';
     const ALL_WRONG_NPC_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}, button[aria-label="강화소 닫기"]`;
@@ -243,14 +243,29 @@
     };
 
     const ALL_SELL_GRADES = ["노멀", "매직", "레어"];
-    function loadSellGrades() {
+    const ALL_BASE_QUALITIES = ["하급", "일반", "상급"];
+    const SELL_OPTION_DEFS = [
+        { key: "crit_chance", label: "치명타 확률", regex: /치명타\s*확률\s*\+\s*\d+/ },
+        { key: "crit_damage", label: "치명타 피해량", regex: /치명타\s*피해량\s*\+\s*\d+\s*%/ },
+        { key: "attack_speed", label: "공격속도", regex: /공격\s*속도\s*\+\s*\d+\s*%/ },
+        { key: "skill_haste", label: "스킬 가속", regex: /스킬\s*가속\s*\+\s*\d+/ },
+        { key: "evasion", label: "회피 확률", regex: /회피\s*확률\s*\+\s*\d+/ },
+        { key: "hp", label: "HP", regex: /\bHP\s*\+\s*\d+/i },
+        { key: "hp_regen", label: "초당 체력 회복", regex: /초당\s*체력\s*\+\s*\d+\s*회복/ },
+        { key: "on_kill_hp", label: "적 처치 시 체력 회복", regex: /적\s*처치\s*시\s*체력\s*\+\s*\d+\s*회복/ },
+        { key: "on_hit_hp", label: "기본 공격 적중 시 체력 회복", regex: /기본\s*공격\s*적중\s*시\s*체력\s*\+\s*\d+\s*회복/ },
+        { key: "armor_pen", label: "방어관통", regex: /방어\s*관통\s*\+\s*\d+|방어관통\s*\+\s*\d+/ },
+        { key: "bonus_atk", label: "추가 공격력", regex: /추가\s*공격력\s*\+\s*\d+/ }
+    ];
+
+    function loadStringArraySetting(storageKey, fallback) {
         try {
-            const raw = localStorage.getItem('modak_shop_sell_grades');
-            if (!raw) return [...ALL_SELL_GRADES];
+            const raw = localStorage.getItem(storageKey);
+            if (raw === null) return [...fallback];
             const parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? parsed : [...ALL_SELL_GRADES];
+            return Array.isArray(parsed) ? parsed : [...fallback];
         } catch (e) {
-            return [...ALL_SELL_GRADES];
+            return [...fallback];
         }
     }
 
@@ -259,9 +274,12 @@
     let isRaidHuntingEnabled = localStorage.getItem('modak_raid_hunt_enabled') !== 'false';
     let isBossHuntingEnabled = localStorage.getItem('modak_boss_hunt_enabled') !== 'false';
     let isShopSellEnabled = localStorage.getItem('modak_shop_sell_enabled') !== 'false';
+    let isOptionSellEnabled = localStorage.getItem('modak_shop_option_sell_enabled') === 'true';
     let shopSellSlotThreshold = parseInt(localStorage.getItem('modak_shop_slot_threshold') ?? '50', 10);
     let shopCheckIntervalMin = parseInt(localStorage.getItem('modak_shop_check_interval') ?? '30', 10);
-    let shopSellGrades = loadSellGrades();
+    let shopSellGrades = loadStringArraySetting('modak_shop_sell_grades', ALL_SELL_GRADES);
+    let shopSellOptions = loadStringArraySetting('modak_shop_sell_options', []);
+    let shopSellBaseQualities = loadStringArraySetting('modak_shop_base_qualities', []);
     let isStorageDepositEnabled = localStorage.getItem('modak_storage_deposit_enabled') !== 'false';
     let isAutoEnhanceEnabled = localStorage.getItem('modak_auto_enhance_enabled') !== 'false';
     let autoEnhanceTargetLevel = parseInt(localStorage.getItem('modak_auto_enhance_level') ?? '8', 10);
@@ -425,6 +443,7 @@
 
     // 💡 [월드 랠리(전투 참여 / 돌아가기) 버튼 제어기]
     function getRallyCards() {
+        if (!document.querySelector('.world-rally-slot button.world-rally-card')) return [];
         return Array.from(document.querySelectorAll('.world-rally-slot button.world-rally-card')).filter(
             card => !card.disabled && !card.hasAttribute('disabled') && card.getAttribute('aria-disabled') !== 'true'
         );
@@ -446,6 +465,7 @@
 
     function getWorldRallyJoinButton(bossName = "") {
         const cards = getRallyCards();
+        if (cards.length === 0) return null;
         for (let i = 0; i < cards.length; i++) {
             const card = cards[i];
             const joinLabel = card.querySelector('.world-rally-join-label');
@@ -488,23 +508,28 @@
         return true;
     }
 
-    // 1. 전투 참여(56초 대기 후) -> 해당 맵 도착 및 돌아가기 카드 전환 확인 -> 자동 사냥 ON
+    // 1. 전투 참여(예고 시 56초 대기 후) -> 해당 맵 도착 및 돌아가기 카드 전환 확인 -> 자동 사냥 ON
     async function tryJoinBossViaRally(bossIndex, token = runToken) {
         const targetInfo = BOSS_TARGETS[bossIndex];
         if (!targetInfo) return false;
         if (isBossOnCooldown(bossIndex) || defeatedBosses.has(bossIndex)) return false;
 
-        const windowOk = await waitUntilRallyJoinWindow(bossIndex, token);
-        if (!windowOk || isAborted(token, bossIndex)) return false;
+        const hasNotice = bossSpawnNoticeAt.has(Number(bossIndex));
+        let rally = getWorldRallyJoinButton(targetInfo.name);
 
-        let rally = null;
-        const appearWaitStart = Date.now();
-        while (Date.now() - appearWaitStart < 8000) {
-            if (isAborted(token, bossIndex)) return false;
-            rally = getWorldRallyJoinButton(targetInfo.name);
-            if (rally) break;
-            await sleep(200);
+        if (hasNotice) {
+            const windowOk = await waitUntilRallyJoinWindow(bossIndex, token);
+            if (!windowOk || isAborted(token, bossIndex)) return false;
+
+            const appearWaitStart = Date.now();
+            while (!rally && Date.now() - appearWaitStart < 8000) {
+                if (isAborted(token, bossIndex)) return false;
+                rally = getWorldRallyJoinButton(targetInfo.name);
+                if (rally) break;
+                await sleep(200);
+            }
         }
+
         if (!rally) return false;
 
         await setAutoHunting(false);
@@ -1342,14 +1367,140 @@
         return count;
     }
 
-    // 💡 모닥 마을 상점 판매 루틴
+    // 💡 [툴팁 옵션 및 베이스 스탯 판독기]
+    function getSlotItemName(slot) {
+        return (slot.querySelector('.item-icon')?.getAttribute('aria-label') || slot.getAttribute('aria-label') || '')
+            .split(',')[0]
+            .trim();
+    }
+
+    function getActiveItemDetails() {
+        return document.querySelector('.inventory-tooltip-overlay .inventory-tooltip-column.is-selected .item-details') ||
+               document.querySelector('.inventory-tooltip-overlay > .item-details');
+    }
+
+    function detectBaseStatQuality(detailsEl) {
+        const baseEl = detailsEl?.querySelector('.item-stat-base');
+        if (!baseEl) return null;
+        const markEl = baseEl.querySelector('.item-stat-quality-mark');
+        if (!markEl) return "일반";
+        const markMeta = `${markEl.getAttribute('aria-label') || ''} ${markEl.getAttribute('title') || ''} ${markEl.textContent || ''}`;
+        if (markMeta.includes("상급")) return "상급";
+        if (markMeta.includes("하급")) return "하급";
+        return "일반";
+    }
+
+    function dispatchHoverEvent(el, type, bubbles = true) {
+        const r = el.getBoundingClientRect();
+        const init = {
+            bubbles,
+            cancelable: true,
+            view: window,
+            clientX: r.left + r.width / 2,
+            clientY: r.top + r.height / 2
+        };
+        el.dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, init) : new MouseEvent(type, init));
+    }
+
+    async function clearSlotHover(slot) {
+        if (!slot) return;
+        const icon = slot.querySelector('.item-icon');
+        for (const t of [icon, slot].filter(Boolean)) {
+            dispatchHoverEvent(t, 'pointerout', true);
+            dispatchHoverEvent(t, 'pointerleave', false);
+            dispatchHoverEvent(t, 'mouseout', true);
+            dispatchHoverEvent(t, 'mouseleave', false);
+        }
+        await sleep(80);
+    }
+
+    async function readSlotDetailsFromTooltip(slot, prevSig = '') {
+        slot.scrollIntoView({ block: 'nearest' });
+        await sleep(50);
+
+        const expected = getSlotItemName(slot);
+        const icon = slot.querySelector('.item-icon');
+        for (const t of [slot, icon].filter(Boolean)) {
+            dispatchHoverEvent(t, 'pointerover', true);
+            dispatchHoverEvent(t, 'pointerenter', false);
+            dispatchHoverEvent(t, 'mousemove', true);
+            dispatchHoverEvent(t, 'mouseover', true);
+            dispatchHoverEvent(t, 'mouseenter', false);
+        }
+
+        const deadline = Date.now() + 1600;
+        let lastHeading = '';
+        let lastOptText = '';
+        let lastQuality = null;
+        let lastSig = '';
+
+        while (Date.now() < deadline) {
+            const details = getActiveItemDetails();
+            if (details) {
+                lastHeading = (details.querySelector('.item-details-heading')?.textContent || '').replace(/\s+/g, ' ').trim();
+                const statListText = details.querySelector('.item-stat-list')?.textContent || '';
+                const effectText = details.querySelector('.item-tool-effect')?.textContent || '';
+                lastOptText = `${statListText} ${effectText}`.replace(/\s+/g, ' ').trim();
+                lastQuality = detectBaseStatQuality(details);
+                lastSig = `${lastHeading} || ${lastQuality || ''} || ${lastOptText}`;
+
+                if (lastSig && lastSig !== ' ||  || ' && lastSig !== prevSig && (!expected || lastHeading.includes(expected))) {
+                    return { ok: true, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: lastSig };
+                }
+            }
+            await sleep(35);
+        }
+
+        return { ok: false, heading: lastHeading, optText: lastOptText, quality: lastQuality, sig: prevSig };
+    }
+
+    async function clickConfirmSaleButton() {
+        let selectSellBtn = null;
+        const selectStart = Date.now();
+        while (Date.now() - selectStart < 3500) {
+            const found = Array.from(document.querySelectorAll('section.shop-panel button')).find(
+                b => (b.textContent || "").includes("선택 판매")
+            );
+            if (found && !found.disabled && !found.hasAttribute('disabled')) {
+                selectSellBtn = found;
+                break;
+            }
+            await sleep(200);
+        }
+
+        if (!selectSellBtn) return false;
+
+        forceClickElement(selectSellBtn);
+        await randomSleep(700, 1000);
+
+        const confirmBtn = Array.from(document.querySelectorAll('button')).find(
+            b => b !== selectSellBtn &&
+                 (b.textContent || "").trim() === "판매하기" &&
+                 !b.disabled &&
+                 !b.hasAttribute('disabled')
+        );
+        if (confirmBtn) {
+            forceClickElement(confirmBtn);
+            await randomSleep(1500, 2000);
+            return true;
+        }
+
+        console.log("  -> [상점 경고] '판매하기' 최종 확인 버튼을 찾지 못했습니다.");
+        return false;
+    }
+
+    // 💡 모닥 마을 상점 판매 루틴 (등급 일괄 판매 + 옵션/베이스 스탯 OR 선택 판매)
     async function visitShopAndSellItems(token = runToken) {
-        if (shopSellGrades.length === 0) {
-            console.log("\n🏪 [상점 건너뜀] 선택된 판매 등급이 없습니다.");
+        const activeOptionDefs = SELL_OPTION_DEFS.filter(def => shopSellOptions.includes(def.key));
+        const hasGradeSell = isShopSellEnabled && shopSellGrades.length > 0;
+        const hasOptionOrQualitySell = isOptionSellEnabled && (activeOptionDefs.length > 0 || shopSellBaseQualities.length > 0);
+
+        if (!hasGradeSell && !hasOptionOrQualitySell) {
+            console.log("\n🏪 [상점 건너뜀] 활성화된 등급/옵션 판매 조건이 없습니다.");
             return;
         }
 
-        console.log(`\n🏪 [상점 방문] 선택 등급(${shopSellGrades.join(', ')}) 판매를 위해 모닥 마을 상점으로 이동합니다.`);
+        console.log(`\n🏪 [상점 방문] 등급(${hasGradeSell ? shopSellGrades.join(', ') : 'OFF'}) / 옵션별 판매(${hasOptionOrQualitySell ? 'ON' : 'OFF'})를 위해 상점으로 이동합니다.`);
         if (!await prepareTownNpcVisit("상점", token)) return;
 
         const shopCloseSelector = 'section.shop-panel button[aria-label="상점 닫기"], button[aria-label="상점 닫기"]';
@@ -1372,67 +1523,106 @@
             await randomSleep(500, 800);
         }
 
-        const rarityLabels = Array.from(
-            document.querySelectorAll('.shop-rarity-select label.shop-selection-toggle, section.shop-panel label.shop-selection-toggle')
-        );
-        let clickedCount = 0;
-
-        for (const name of shopSellGrades) {
-            if (isAborted(token)) {
-                await closeShopPanel();
-                return;
+        if (hasGradeSell) {
+            const rarityWaitStart = Date.now();
+            while (Date.now() - rarityWaitStart < 2000) {
+                if (document.querySelectorAll('.shop-rarity-select label.shop-selection-toggle, section.shop-panel label.shop-selection-toggle').length > 0) {
+                    break;
+                }
+                await sleep(100);
             }
 
-            const matchedLabel = rarityLabels.find(lbl => {
-                const span = lbl.querySelector('span');
-                return ((span ? span.textContent : lbl.textContent) || "").trim() === name;
-            });
+            const rarityLabels = Array.from(
+                document.querySelectorAll('.shop-rarity-select label.shop-selection-toggle, section.shop-panel label.shop-selection-toggle')
+            );
+            let clickedCount = 0;
 
-            if (matchedLabel) {
-                const chk = matchedLabel.querySelector('input[type="checkbox"]');
-                if (chk && !chk.disabled) {
-                    if (!chk.checked) {
-                        forceClickElement(chk);
-                        await sleep(100);
-                        if (!chk.checked) forceClickElement(matchedLabel);
-                    }
-                    clickedCount++;
-                    console.log(`  -> [등급 체크] '${name}' 체크박스 선택 완료`);
-                    await randomSleep(250, 400);
+            for (const name of shopSellGrades) {
+                if (isAborted(token)) {
+                    await closeShopPanel();
+                    return;
                 }
+
+                const matchedLabel = rarityLabels.find(lbl => {
+                    const span = lbl.querySelector('span');
+                    return ((span ? span.textContent : lbl.textContent) || "").trim() === name;
+                });
+
+                if (matchedLabel) {
+                    const chk = matchedLabel.querySelector('input[type="checkbox"]');
+                    if (chk && !chk.disabled) {
+                        for (let tryCheck = 1; tryCheck <= 3 && !chk.checked; tryCheck++) {
+                            forceClickElement(chk);
+                            await sleep(100);
+                            if (!chk.checked) {
+                                forceClickElement(matchedLabel);
+                                await sleep(100);
+                            }
+                        }
+                        if (chk.checked) {
+                            clickedCount++;
+                            console.log(`  -> [등급 체크] '${name}' 체크박스 선택 완료`);
+                        } else {
+                            console.warn(`  -> [등급 체크 누락] '${name}' 체크 상태 반영 실패`);
+                        }
+                        await randomSleep(220, 350);
+                    }
+                }
+            }
+
+            if (clickedCount > 0) {
+                await clickConfirmSaleButton();
+                await randomSleep(300, 500);
             }
         }
 
-        if (clickedCount > 0) {
-            let selectSellBtn = null;
-            const selectStart = Date.now();
-            while (Date.now() - selectStart < 3500) {
-                const found = Array.from(document.querySelectorAll('section.shop-panel button')).find(
-                    b => (b.textContent || "").includes("선택 판매")
-                );
-                if (found && !found.disabled && !found.hasAttribute('disabled')) {
-                    selectSellBtn = found;
-                    break;
+        if (hasOptionOrQualitySell && !isAborted(token)) {
+            const slots = Array.from(document.querySelectorAll('section.shop-panel button.inventory-slot.has-item'));
+            console.log(`  -> [옵션/베이스 스캔] 잔여 슬롯 ${slots.length}개 검사 시작 (OR 조건)`);
+
+            let prevSlot = null;
+            let prevSig = '';
+            let matchedSlotCount = 0;
+
+            for (let i = 0; i < slots.length; i++) {
+                if (isAborted(token)) {
+                    await clearSlotHover(prevSlot);
+                    await closeShopPanel();
+                    return;
                 }
-                await sleep(200);
+
+                await clearSlotHover(prevSlot);
+                const slot = slots[i];
+                prevSlot = slot;
+                if (!slot.isConnected) continue;
+
+                const res = await readSlotDetailsFromTooltip(slot, prevSig);
+                if (res.sig) prevSig = res.sig;
+
+                const optionHit = activeOptionDefs.some(def => def.regex.test(res.optText));
+                const qualityHit = Boolean(res.quality) && shopSellBaseQualities.includes(res.quality);
+
+                if (optionHit || qualityHit) {
+                    if (slot.getAttribute('aria-checked') !== 'true') {
+                        forceClickElement(slot);
+                        await sleep(90);
+                    }
+                    matchedSlotCount++;
+                    const reasons = [
+                        optionHit ? activeOptionDefs.filter(d => d.regex.test(res.optText)).map(d => d.label).join(', ') : '',
+                        qualityHit ? `베이스:${res.quality}` : ''
+                    ].filter(Boolean).join(' | ');
+                    console.log(`  -> [옵션 판매 선택] ${getSlotItemName(slot)} (${reasons})`);
+                }
             }
 
-            if (selectSellBtn) {
-                forceClickElement(selectSellBtn);
-                await randomSleep(700, 1000);
+            await clearSlotHover(prevSlot);
 
-                const confirmBtn = Array.from(document.querySelectorAll('button')).find(
-                    b => b !== selectSellBtn &&
-                         (b.textContent || "").trim() === "판매하기" &&
-                         !b.disabled &&
-                         !b.hasAttribute('disabled')
-                );
-                if (confirmBtn) {
-                    forceClickElement(confirmBtn);
-                    await randomSleep(1500, 2000);
-                } else {
-                    console.log("  -> [상점 경고] '판매하기' 최종 확인 버튼을 찾지 못했습니다.");
-                }
+            if (matchedSlotCount > 0 && !isAborted(token)) {
+                console.log(`🛒 [옵션 판매 실행] 대상 ${matchedSlotCount}개 선택 판매 진행`);
+                await clickConfirmSaleButton();
+            } else {
+                console.log("  -> [옵션 판매 건너뜀] 조건에 맞는 아이템이 없습니다.");
             }
         }
 
@@ -1539,9 +1729,10 @@
 
         const enhanceStart = Date.now();
         let sawRunningState = false;
+        let idleSince = 0;
 
         while (Date.now() - enhanceStart < 90000) {
-            await sleep(250);
+            await sleep(200);
             const actionBtn = getActionBtn();
             if (!actionBtn) break;
 
@@ -1550,6 +1741,7 @@
 
             if (isEnhancing) {
                 sawRunningState = true;
+                idleSince = 0;
             }
 
             if (isAborted(token)) {
@@ -1563,8 +1755,14 @@
             }
 
             if (!isEnhancing && btnText.includes("자동 강화 시작")) {
-                if (sawRunningState || Date.now() - enhanceStart > 1200) {
-                    console.log(`✅ [자동 강화 완료] 모든 대상 아이템의 ${targetLabel} 강화가 종료되었습니다.`);
+                if (sawRunningState) {
+                    if (!idleSince) idleSince = Date.now();
+                    if (Date.now() - idleSince >= 600) {
+                        console.log(`✅ [자동 강화 완료] 모든 대상 아이템의 ${targetLabel} 강화가 종료되었습니다.`);
+                        break;
+                    }
+                } else if (Date.now() - enhanceStart > 3500) {
+                    console.log(`✅ [자동 강화 종료] ${targetLabel} 강화 대상이 없거나 완료되었습니다.`);
                     break;
                 }
             }
@@ -1785,7 +1983,7 @@
         const forceFullBagRun = isBagFullPending;
         isBagFullPending = false;
 
-        const isAnyMaintenanceEnabled = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
+        const isAnyMaintenanceEnabled = isShopSellEnabled || isOptionSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
         const isPaused = Date.now() < maintenancePauseUntil;
         let didTownMaintenance = false;
 
@@ -1805,7 +2003,7 @@
                 const beforeSlots = slots ?? 100;
                 console.log(`⚠️ [마을 정비 시작] 상점 판매 ➔ 대장장이 강화 ➔ 보관함 예치 루틴을 진행합니다.`);
 
-                if (isShopSellEnabled && !isAborted(token)) {
+                if ((isShopSellEnabled || isOptionSellEnabled) && !isAborted(token)) {
                     await visitShopAndSellItems(token);
                 }
 
@@ -1930,7 +2128,7 @@
     setInterval(async () => {
         if (!isMasterBotEnabled) return;
         if (isBossActive(currentBossIndex)) return;
-        const isAnyMaintenanceEnabled = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
+        const isAnyMaintenanceEnabled = isShopSellEnabled || isOptionSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
         if (!isAnyMaintenanceEnabled || shopCheckIntervalMin <= 0) return;
         if (Date.now() < maintenancePauseUntil) return;
         if (isEngagingBoss || isReturning || isHandlingDeath) return;
@@ -2004,7 +2202,7 @@
         setBossCooldown(idx);
     }
 
-    async function runBossEngagement(bossIndex) {
+    async function runBossEngagement(bossIndex, { skipMoveToSpawn = false } = {}) {
         if (isEngagingBoss || isReturning || isHandlingDeath) return;
         const targetInfo = BOSS_TARGETS[bossIndex];
         if (!targetInfo) {
@@ -2017,47 +2215,51 @@
         const myToken = ++runToken;
         const label = targetInfo.kind === "raid" ? "레이드 출동" : "월보 출동";
 
-        console.log(`\n=== [${label}] [${bossIndex}] ${targetInfo.name} ===`);
+        console.log(`\n=== [${label}] [${bossIndex}] ${targetInfo.name}${skipMoveToSpawn ? " (현장 부활 전투 복귀)" : ""} ===`);
 
         try {
             await closeStorageAndWrongPanels();
             if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
 
-            let joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
-            if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
+            let arrivedBoss = skipMoveToSpawn;
 
-            let mapOk = joinedViaRally ? true : await navigateToMap(targetInfo.map, myToken, bossIndex);
-            if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
-
-            if (mapOk === "rally_ready") {
-                joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
+            if (!skipMoveToSpawn) {
+                let joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
                 if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
-                mapOk = joinedViaRally ? true : await navigateToMap(targetInfo.map, myToken, bossIndex);
+
+                let mapOk = joinedViaRally ? true : await navigateToMap(targetInfo.map, myToken, bossIndex);
                 if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
-            }
 
-            if (!mapOk || defeatedBosses.has(bossIndex) || isBossOnCooldown(bossIndex)) return;
-
-            let arrivedBoss = true;
-            if (!joinedViaRally) {
-                await ensureMount(3, myToken);
-                if (isAborted(myToken, bossIndex)) return;
-
-                arrivedBoss = await glideAlongPath({
-                    entryPath: targetInfo.entryPath || [],
-                    goalX: targetInfo.x,
-                    goalY: targetInfo.y,
-                    goalRadiusX: 3.2,
-                    goalRadiusY: 2.5,
-                    goalTimeoutSec: 20,
-                    token: myToken,
-                    watchBossIdx: bossIndex
-                });
-                if (arrivedBoss === "rally_ready") {
+                if (mapOk === "rally_ready") {
                     joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
-                    arrivedBoss = joinedViaRally;
+                    if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
+                    mapOk = joinedViaRally ? true : await navigateToMap(targetInfo.map, myToken, bossIndex);
+                    if (isAborted(myToken, bossIndex) || !isMasterBotEnabled) return;
                 }
-                if (isAborted(myToken, bossIndex)) return;
+
+                if (!mapOk || defeatedBosses.has(bossIndex) || isBossOnCooldown(bossIndex)) return;
+
+                arrivedBoss = true;
+                if (!joinedViaRally) {
+                    await ensureMount(3, myToken);
+                    if (isAborted(myToken, bossIndex)) return;
+
+                    arrivedBoss = await glideAlongPath({
+                        entryPath: targetInfo.entryPath || [],
+                        goalX: targetInfo.x,
+                        goalY: targetInfo.y,
+                        goalRadiusX: 3.2,
+                        goalRadiusY: 2.5,
+                        goalTimeoutSec: 20,
+                        token: myToken,
+                        watchBossIdx: bossIndex
+                    });
+                    if (arrivedBoss === "rally_ready") {
+                        joinedViaRally = await tryJoinBossViaRally(bossIndex, myToken);
+                        arrivedBoss = joinedViaRally;
+                    }
+                    if (isAborted(myToken, bossIndex)) return;
+                }
             }
 
             if (arrivedBoss && !defeatedBosses.has(bossIndex) && !isBossOnCooldown(bossIndex)) {
@@ -2146,9 +2348,9 @@
             }
 
             if (revivedInPlace && !defeatedBosses.has(deadBoss)) {
-                console.log(`✨ [현장 부활 감지] '${deadBossInfo.name}' 미처치 상태이므로 마을 복귀 없이 전투를 이어갑니다.`);
+                console.log(`✨ [현장 부활 감지] '${deadBossInfo.name}' 미처치 상태이므로 이동 없이 제자리에서 전투를 이어갑니다.`);
                 isHandlingDeath = false;
-                runBossEngagement(deadBoss);
+                runBossEngagement(deadBoss, { skipMoveToSpawn: true });
                 return;
             }
 
@@ -2191,17 +2393,43 @@
         }
     }
 
-    // 💡 레이드 선택 모달 UI (출현 시간 체크박스 전용)
-    function openRaidFilterModal() {
-        let modal = document.getElementById('modak-raid-modal');
+    // 💡 공통 선택 모달 생성기 (레이드 / 월보 / 옵션별 판매 모달 껍데기 통합)
+    function createFilterModal({ id, title, titleColor, bodyHTML, syncInputs, bindEvents }) {
+        let modal = document.getElementById(id);
         if (modal) {
-            modal.querySelectorAll('.raid-sched-chk').forEach(chk => {
-                chk.checked = getBossScheduleEnabled(chk.dataset.idx, chk.dataset.hour);
-            });
+            syncInputs(modal);
             modal.style.display = 'flex';
             return;
         }
 
+        modal = document.createElement('div');
+        modal.id = id;
+        modal.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.6);z-index:100000;display:flex;align-items:center;justify-content:center;font-family:sans-serif;user-select:none;';
+
+        modal.innerHTML = `
+            <div style="background:#202020;border:1px solid rgba(255,255,255,0.2);border-radius:8px;width:360px;box-shadow:0 8px 25px rgba(0,0,0,0.8);overflow:hidden;">
+                <div style="background:#2b2b2b;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #444;">
+                    <span style="font-weight:bold;color:${titleColor};font-size:13px;">${title}</span>
+                    <button class="modal-x-btn" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;">✕</button>
+                </div>
+                <div style="padding:12px 14px;max-height:440px;overflow-y:auto;">
+                    ${bodyHTML}
+                </div>
+                <div style="padding:10px 14px;background:#282828;text-align:right;border-top:1px solid #444;">
+                    <button class="modal-ok-btn" style="background:#2e7d32;color:#fff;border:none;padding:6px 14px;border-radius:4px;cursor:pointer;font-weight:bold;font-size:12px;">확인 및 저장</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        const close = () => { modal.style.display = 'none'; };
+        modal.querySelector('.modal-x-btn').onclick = close;
+        modal.querySelector('.modal-ok-btn').onclick = close;
+        bindEvents(modal);
+    }
+
+    // 💡 레이드 선택 모달 UI (출현 시간 체크박스 전용)
+    function openRaidFilterModal() {
         const raidListHTML = RAID_ENTRIES.map(([idx, b]) => {
             const schedHours = SCHEDULED_BOSS_HOURS[idx] || [];
             return `
@@ -2225,63 +2453,43 @@
             `;
         }).join('');
 
-        modal = document.createElement('div');
-        modal.id = 'modak-raid-modal';
-        modal.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.6);z-index:100000;display:flex;align-items:center;justify-content:center;font-family:sans-serif;user-select:none;';
-
-        modal.innerHTML = `
-            <div style="background:#202020;border:1px solid rgba(255,255,255,0.2);border-radius:8px;width:340px;box-shadow:0 8px 25px rgba(0,0,0,0.8);overflow:hidden;">
-                <div style="background:#2b2b2b;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #444;">
-                    <span style="font-weight:bold;color:#ffca28;font-size:13px;">⚔️ 레이드 출현 시간 선택</span>
-                    <button id="raid-modal-x" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;">✕</button>
+        createFilterModal({
+            id: 'modak-raid-modal',
+            title: '⚔️ 레이드 출현 시간 선택',
+            titleColor: '#ffca28',
+            bodyHTML: `
+                <div style="display:flex;justify-content:space-between;margin-bottom:10px;">
+                    <button class="modal-all-on" style="background:#333;color:#88f;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 선택</button>
+                    <button class="modal-all-off" style="background:#333;color:#f88;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 해제</button>
                 </div>
-                <div style="padding:12px 14px;max-height:420px;overflow-y:auto;">
-                    <div style="display:flex;justify-content:space-between;margin-bottom:10px;">
-                        <button id="raid-all-on" style="background:#333;color:#88f;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 선택</button>
-                        <button id="raid-all-off" style="background:#333;color:#f88;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 해제</button>
-                    </div>
-                    ${raidListHTML}
-                </div>
-                <div style="padding:10px 14px;background:#282828;text-align:right;border-top:1px solid #444;">
-                    <button id="raid-modal-ok" style="background:#2e7d32;color:#fff;border:none;padding:6px 14px;border-radius:4px;cursor:pointer;font-weight:bold;font-size:12px;">확인 및 저장</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(modal);
-
-        const close = () => { modal.style.display = 'none'; };
-        modal.querySelector('#raid-modal-x').onclick = close;
-        modal.querySelector('#raid-modal-ok').onclick = close;
-
-        modal.querySelectorAll('.raid-sched-chk').forEach(chk => {
-            chk.onchange = (e) => {
-                const idx = e.target.dataset.idx;
-                const h = e.target.dataset.hour;
-                setBossScheduleEnabled(idx, h, e.target.checked);
-                console.log(`[레이드 시간 설정] [${idx}] ${BOSS_TARGETS[idx]?.name} ${String(h).padStart(2, '0')}:00 ➔ ${e.target.checked ? '출동' : '제외'}`);
-            };
+                ${raidListHTML}
+            `,
+            syncInputs: (modal) => {
+                modal.querySelectorAll('.raid-sched-chk').forEach(chk => {
+                    chk.checked = getBossScheduleEnabled(chk.dataset.idx, chk.dataset.hour);
+                });
+            },
+            bindEvents: (modal) => {
+                modal.querySelectorAll('.raid-sched-chk').forEach(chk => {
+                    chk.onchange = (e) => {
+                        setBossScheduleEnabled(e.target.dataset.idx, e.target.dataset.hour, e.target.checked);
+                        console.log(`[레이드 시간 설정] [${e.target.dataset.idx}] ${BOSS_TARGETS[e.target.dataset.idx]?.name} ${String(e.target.dataset.hour).padStart(2, '0')}:00 ➔ ${e.target.checked ? '출동' : '제외'}`);
+                    };
+                });
+                const setAll = (val) => {
+                    modal.querySelectorAll('.raid-sched-chk').forEach(c => {
+                        c.checked = val;
+                        setBossScheduleEnabled(c.dataset.idx, c.dataset.hour, val);
+                    });
+                };
+                modal.querySelector('.modal-all-on').onclick = () => setAll(true);
+                modal.querySelector('.modal-all-off').onclick = () => setAll(false);
+            }
         });
-        const setAllRaidSched = (val) => {
-            modal.querySelectorAll('.raid-sched-chk').forEach(c => {
-                c.checked = val;
-                setBossScheduleEnabled(c.dataset.idx, c.dataset.hour, val);
-            });
-        };
-        modal.querySelector('#raid-all-on').onclick = () => setAllRaidSched(true);
-        modal.querySelector('#raid-all-off').onclick = () => setAllRaidSched(false);
     }
 
     // 💡 월보 선택 모달 UI
     function openBossFilterModal() {
-        let modal = document.getElementById('modak-boss-modal');
-        if (modal) {
-            modal.querySelectorAll('.boss-chk').forEach(chk => {
-                chk.checked = getBossEnabledStatus(chk.dataset.idx);
-            });
-            modal.style.display = 'flex';
-            return;
-        }
-
         const bossListHTML = WORLD_BOSS_ENTRIES.map(([idx, b]) => `
             <div style="padding:6px 8px;margin-bottom:4px;background:rgba(255,255,255,0.05);border-radius:4px;font-size:13px;">
                 <label style="display:flex;align-items:center;cursor:pointer;width:100%;">
@@ -2291,45 +2499,129 @@
             </div>
         `).join('');
 
-        modal = document.createElement('div');
-        modal.id = 'modak-boss-modal';
-        modal.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.6);z-index:100000;display:flex;align-items:center;justify-content:center;font-family:sans-serif;user-select:none;';
-
-        modal.innerHTML = `
-            <div style="background:#202020;border:1px solid rgba(255,255,255,0.2);border-radius:8px;width:340px;box-shadow:0 8px 25px rgba(0,0,0,0.8);overflow:hidden;">
-                <div style="background:#2b2b2b;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #444;">
-                    <span style="font-weight:bold;color:#90caf9;font-size:13px;">🐉 월드보스 선택</span>
-                    <button id="boss-modal-x" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;">✕</button>
+        createFilterModal({
+            id: 'modak-boss-modal',
+            title: '🐉 월드보스 선택',
+            titleColor: '#90caf9',
+            bodyHTML: `
+                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+                    <button class="modal-all-on" style="background:#333;color:#88f;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 선택</button>
+                    <button class="modal-all-off" style="background:#333;color:#f88;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 해제</button>
                 </div>
-                <div style="padding:12px 14px;max-height:420px;overflow-y:auto;">
-                    <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-                        <button id="boss-all-on" style="background:#333;color:#88f;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 선택</button>
-                        <button id="boss-all-off" style="background:#333;color:#f88;border:1px solid #555;padding:3px 8px;border-radius:4px;font-size:11px;cursor:pointer;">전체 해제</button>
-                    </div>
-                    ${bossListHTML}
-                </div>
-                <div style="padding:10px 14px;background:#282828;text-align:right;border-top:1px solid #444;">
-                    <button id="boss-modal-ok" style="background:#2e7d32;color:#fff;border:none;padding:6px 14px;border-radius:4px;cursor:pointer;font-weight:bold;font-size:12px;">확인 및 저장</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(modal);
-
-        const close = () => { modal.style.display = 'none'; };
-        modal.querySelector('#boss-modal-x').onclick = close;
-        modal.querySelector('#boss-modal-ok').onclick = close;
-
-        modal.querySelectorAll('.boss-chk').forEach(c => {
-            c.onchange = (e) => setBossEnabledStatus(e.target.dataset.idx, e.target.checked);
+                ${bossListHTML}
+            `,
+            syncInputs: (modal) => {
+                modal.querySelectorAll('.boss-chk').forEach(chk => {
+                    chk.checked = getBossEnabledStatus(chk.dataset.idx);
+                });
+            },
+            bindEvents: (modal) => {
+                modal.querySelectorAll('.boss-chk').forEach(c => {
+                    c.onchange = (e) => setBossEnabledStatus(e.target.dataset.idx, e.target.checked);
+                });
+                const setAll = (val) => {
+                    modal.querySelectorAll('.boss-chk').forEach(c => {
+                        c.checked = val;
+                        setBossEnabledStatus(c.dataset.idx, val);
+                    });
+                };
+                modal.querySelector('.modal-all-on').onclick = () => setAll(true);
+                modal.querySelector('.modal-all-off').onclick = () => setAll(false);
+            }
         });
-        const setAllBoss = (val) => {
-            modal.querySelectorAll('.boss-chk').forEach(c => {
-                c.checked = val;
-                setBossEnabledStatus(c.dataset.idx, val);
-            });
+    }
+
+    // 💡 아이템 옵션별 판매 선택 모달 UI (베이스 스탯 OR 조건 + 옵션 11종)
+    function openOptionSellModal() {
+        const qualityLabels = {
+            "하급": "하급",
+            "일반": "일반(표시없음)",
+            "상급": "상급"
         };
-        modal.querySelector('#boss-all-on').onclick = () => setAllBoss(true);
-        modal.querySelector('#boss-all-off').onclick = () => setAllBoss(false);
+
+        const qualityHTML = ALL_BASE_QUALITIES.map(q => {
+            const checked = shopSellBaseQualities.includes(q) ? 'checked' : '';
+            return `
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#eee;cursor:pointer;">
+                    <input type="checkbox" class="opt-quality-chk" value="${q}" ${checked} style="margin:0;cursor:pointer;width:14px;height:14px;">
+                    <span>${qualityLabels[q]}</span>
+                </label>
+            `;
+        }).join('');
+
+        const optionListHTML = SELL_OPTION_DEFS.map(def => {
+            const checked = shopSellOptions.includes(def.key) ? 'checked' : '';
+            return `
+                <div style="padding:5px 8px;margin-bottom:4px;background:rgba(255,255,255,0.05);border-radius:4px;font-size:12px;">
+                    <label style="display:flex;align-items:center;cursor:pointer;width:100%;">
+                        <input type="checkbox" class="opt-sell-chk" value="${def.key}" ${checked} style="margin-right:8px;cursor:pointer;width:14px;height:14px;flex-shrink:0;">
+                        <span style="color:#eee;">${def.label}</span>
+                    </label>
+                </div>
+            `;
+        }).join('');
+
+        createFilterModal({
+            id: 'modak-option-sell-modal',
+            title: '🎯 아이템 옵션별 판매 선택 (OR 조건)',
+            titleColor: '#ffcc80',
+            bodyHTML: `
+                <div style="font-size:11px;color:#bbb;margin-bottom:8px;line-height:1.4;">
+                    체크된 <b>베이스 스탯</b> 또는 <b>옵션</b> 중 하나라도 해당하면 판매 대상으로 선택합니다. (베이스 기본값: 미체크)
+                </div>
+                <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:5px;padding:7px 9px;margin-bottom:10px;">
+                    <div style="font-size:11px;font-weight:bold;color:#ffd54f;margin-bottom:5px;">베이스 스탯 분류</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                        ${qualityHTML}
+                    </div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                    <span style="font-size:11px;font-weight:bold;color:#90caf9;">옵션 목록 (11종)</span>
+                    <div style="display:flex;gap:4px;">
+                        <button class="modal-all-on" style="background:#333;color:#88f;border:1px solid #555;padding:2px 7px;border-radius:4px;font-size:11px;cursor:pointer;">옵션 전체 선택</button>
+                        <button class="modal-all-off" style="background:#333;color:#f88;border:1px solid #555;padding:2px 7px;border-radius:4px;font-size:11px;cursor:pointer;">옵션 전체 해제</button>
+                    </div>
+                </div>
+                ${optionListHTML}
+            `,
+            syncInputs: (modal) => {
+                modal.querySelectorAll('.opt-quality-chk').forEach(chk => {
+                    chk.checked = shopSellBaseQualities.includes(chk.value);
+                });
+                modal.querySelectorAll('.opt-sell-chk').forEach(chk => {
+                    chk.checked = shopSellOptions.includes(chk.value);
+                });
+            },
+            bindEvents: (modal) => {
+                const saveQualities = () => {
+                    shopSellBaseQualities = Array.from(modal.querySelectorAll('.opt-quality-chk:checked')).map(el => el.value);
+                    localStorage.setItem('modak_shop_base_qualities', JSON.stringify(shopSellBaseQualities));
+                    maintenancePauseUntil = 0;
+                    console.log(`[옵션 판매 베이스 설정] [${shopSellBaseQualities.join(', ') || '없음'}]`);
+                };
+                const saveOptions = () => {
+                    shopSellOptions = Array.from(modal.querySelectorAll('.opt-sell-chk:checked')).map(el => el.value);
+                    localStorage.setItem('modak_shop_sell_options', JSON.stringify(shopSellOptions));
+                    maintenancePauseUntil = 0;
+                    console.log(`[옵션 판매 목록 설정] ${shopSellOptions.length}개 선택`);
+                };
+
+                modal.querySelectorAll('.opt-quality-chk').forEach(chk => {
+                    chk.onchange = saveQualities;
+                });
+                modal.querySelectorAll('.opt-sell-chk').forEach(chk => {
+                    chk.onchange = saveOptions;
+                });
+                modal.querySelector('.modal-all-on').onclick = () => {
+                    modal.querySelectorAll('.opt-sell-chk').forEach(c => { c.checked = true; });
+                    saveOptions();
+                };
+                modal.querySelector('.modal-all-off').onclick = () => {
+                    modal.querySelectorAll('.opt-sell-chk').forEach(c => { c.checked = false; });
+                    saveOptions();
+                };
+            }
+        });
     }
 
     function buildRangeOptions(start, end, step, selectedVal, formatter) {
@@ -2398,7 +2690,7 @@
             `;
         }).join('');
 
-        const isAnyMaintOn = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
+        const isAnyMaintOn = isShopSellEnabled || isOptionSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
 
         panel.innerHTML = `
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:10px 12px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;gap:6px;">
@@ -2470,7 +2762,7 @@
                         </div>
                     </div>
 
-                    <!-- 🏪 상점 자동 판매 -->
+                    <!-- 🏪 상점 자동 판매 + 옵션별 판매 -->
                     <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:5px;padding:6px 8px;margin-bottom:8px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
                             <span style="font-size:12px;font-weight:bold;">상점 자동 판매:</span>
@@ -2478,12 +2770,23 @@
                                 ${isShopSellEnabled ? 'ON' : 'OFF'}
                             </button>
                         </div>
-                        <div id="shop-options-area" style="opacity:${isShopSellEnabled ? '1' : '0.45'};">
+                        <div id="shop-options-area" style="opacity:${isShopSellEnabled ? '1' : '0.45'};margin-bottom:6px;padding-bottom:6px;border-bottom:1px dashed rgba(255,255,255,0.1);">
                             <div style="display:flex;justify-content:space-between;align-items:center;">
                                 <span style="font-size:11px;color:#aaa;">판매 등급:</span>
                                 <div style="display:flex;align-items:center;gap:8px;">
                                     ${gradeCheckboxesHTML}
                                 </div>
+                            </div>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                            <span style="font-size:12px;font-weight:bold;">옵션별 판매:</span>
+                            <div style="display:flex;align-items:center;gap:4px;">
+                                <button id="toggle-option-sell-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:none;cursor:pointer;background:${isOptionSellEnabled ? '#2e7d32' : '#c62828'};color:#fff;">
+                                    ${isOptionSellEnabled ? 'ON' : 'OFF'}
+                                </button>
+                                <button id="open-option-sell-btn" style="padding:3px 8px;font-size:11px;border-radius:4px;border:1px solid #555;cursor:pointer;background:#3b4252;color:#fff;">
+                                    선택
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -2552,7 +2855,7 @@
         const shopOptionsAreaEl = panel.querySelector('#shop-options-area');
         const bossTimeAreaEl = panel.querySelector('#boss-time-area');
         const updateMaintBoxOpacity = () => {
-            const anyOn = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
+            const anyOn = isShopSellEnabled || isOptionSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
             maintCommonBoxEl.style.opacity = anyOn ? '1' : '0.45';
             shopOptionsAreaEl.style.opacity = isShopSellEnabled ? '1' : '0.45';
         };
@@ -2694,10 +2997,6 @@
         };
 
         panel.querySelector('#add-waypoint-btn').onclick = () => {
-            const customs = loadCustomHuntingGrounds();
-            const target = customs.find(g => g.id === selectedHuntingGround);
-            if (!target) return;
-
             const mapName = getCurrentMapName();
             const pos = getCoords();
             if (!mapName || !pos) {
@@ -2705,22 +3004,21 @@
                 return;
             }
 
-            if (mapName !== target.map) {
-                alert(`현재 맵('${mapName}')이 선택한 사냥터의 맵('${target.map}')과 다릅니다.\n'${target.map}' 맵 안의 꺾이는 지점으로 이동한 뒤 눌러주세요.`);
-                return;
-            }
-
             const rx = Number(pos.x.toFixed(2));
             const ry = Number(pos.y.toFixed(2));
-            if (!Array.isArray(target.entryPath)) target.entryPath = [];
 
-            const nextStep = target.entryPath.length + 1;
-            if (!confirm(`'${target.name}'의 ${nextStep}차 경유지로 현재 좌표를 추가할까요?\n좌표: (${rx}, ${ry})\n\n(이동 순서: 경유지 1 ➔ 2 ... ➔ 최종 사냥터)`)) return;
-
-            target.entryPath.push({ x: rx, y: ry });
-            saveCustomHuntingGrounds(customs);
-            renderGroundOptions();
-            console.log(`🚩 [경유지 추가] '${target.name}' ${nextStep}차 경유지: (${rx}, ${ry})`);
+            updateActiveGround((customs, target) => {
+                if (mapName !== target.map) {
+                    alert(`현재 맵('${mapName}')이 선택한 사냥터의 맵('${target.map}')과 다릅니다.\n'${target.map}' 맵 안의 꺾이는 지점으로 이동한 뒤 눌러주세요.`);
+                    return null;
+                }
+                if (!Array.isArray(target.entryPath)) target.entryPath = [];
+                const nextStep = target.entryPath.length + 1;
+                if (!confirm(`'${target.name}'의 ${nextStep}차 경유지로 현재 좌표를 추가할까요?\n좌표: (${rx}, ${ry})\n\n(이동 순서: 경유지 1 ➔ 2 ... ➔ 최종 사냥터)`)) return null;
+                target.entryPath.push({ x: rx, y: ry });
+                console.log(`🚩 [경유지 추가] '${target.name}' ${nextStep}차 경유지: (${rx}, ${ry})`);
+                return customs;
+            });
         };
 
         panel.querySelector('#clear-waypoint-btn').onclick = () => {
@@ -2829,6 +3127,12 @@
             maintenancePauseUntil = 0;
             updateMaintBoxOpacity();
         });
+        bindToggle('#toggle-option-sell-btn', () => isOptionSellEnabled, (v) => { isOptionSellEnabled = v; }, 'modak_shop_option_sell_enabled', () => {
+            maintenancePauseUntil = 0;
+            updateMaintBoxOpacity();
+        });
+        panel.querySelector('#open-option-sell-btn').onclick = openOptionSellModal;
+
         bindSelect('#enhance-level-select', 'modak_auto_enhance_level', (val) => {
             autoEnhanceTargetLevel = val;
             console.log(`[자동 강화 설정] 목표 수치 '+${autoEnhanceTargetLevel}'(으)로 변경 완료`);
@@ -2868,7 +3172,7 @@
         const maintTimerEl = panel.querySelector('#maint-timer-display');
         const updateMaintTimerUI = () => {
             if (!maintTimerEl || isUiCollapsed) return;
-            const anyMaint = isShopSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
+            const anyMaint = isShopSellEnabled || isOptionSellEnabled || isAutoEnhanceEnabled || isStorageDepositEnabled;
             if (!isMasterBotEnabled || !anyMaint || shopCheckIntervalMin <= 0) {
                 maintTimerEl.textContent = '--:--';
                 maintTimerEl.style.color = '#888';
@@ -2998,20 +3302,38 @@
         }
     }
 
-    const observer = new MutationObserver((mutations) => {
-        let shouldCheckDeath = false;
-        let shouldScanRally = false;
-        const chatNodesToCheck = new Set();
+    let rafScheduled = false;
+    let pendingCheckDeath = false;
+    let pendingScanRally = false;
+    const pendingChatNodes = new Set();
 
+    function flushMutations() {
+        rafScheduled = false;
+        const shouldCheckDeath = pendingCheckDeath;
+        const shouldScanRally = pendingScanRally;
+        const nodes = Array.from(pendingChatNodes);
+        pendingCheckDeath = false;
+        pendingScanRally = false;
+        pendingChatNodes.clear();
+
+        for (let i = 0; i < nodes.length; i++) {
+            const node = nodes[i];
+            if (node.isConnected) handleChatFeedItem(node);
+        }
+        if (shouldCheckDeath) checkAndHandleDeath();
+        if (shouldScanRally) scanWorldRallyJoinSlot();
+    }
+
+    const observer = new MutationObserver((mutations) => {
         for (let i = 0; i < mutations.length; i++) {
             const m = mutations[i];
             if (m.type === 'attributes') {
                 const target = m.target;
                 if (target && target.nodeType === 1) {
-                    if (!shouldScanRally && target.closest?.('.world-rally-slot')) {
-                        shouldScanRally = true;
-                    } else if (!shouldCheckDeath && target.closest?.('.death-overlay')) {
-                        shouldCheckDeath = true;
+                    if (!pendingScanRally && target.closest?.('.world-rally-slot')) {
+                        pendingScanRally = true;
+                    } else if (!pendingCheckDeath && target.closest?.('.death-overlay')) {
+                        pendingCheckDeath = true;
                     }
                 }
                 continue;
@@ -3023,32 +3345,33 @@
 
                 if (n.nodeType === 3) {
                     const parentFeed = n.parentElement?.closest?.('.chat-feed-item');
-                    if (parentFeed) chatNodesToCheck.add(parentFeed);
+                    if (parentFeed) pendingChatNodes.add(parentFeed);
                     continue;
                 }
 
                 if (n.nodeType !== 1) continue;
 
-                if (!shouldCheckDeath && (n.classList?.contains('death-overlay') || n.querySelector?.('div.death-overlay'))) {
-                    shouldCheckDeath = true;
+                if (!pendingCheckDeath && (n.classList?.contains('death-overlay') || n.querySelector?.('div.death-overlay'))) {
+                    pendingCheckDeath = true;
                 }
-                if (!shouldScanRally && (n.closest?.('.world-rally-slot') || n.querySelector?.('.world-rally-slot'))) {
-                    shouldScanRally = true;
+                if (!pendingScanRally && (n.closest?.('.world-rally-slot') || n.querySelector?.('.world-rally-slot'))) {
+                    pendingScanRally = true;
                 }
 
                 if (n.classList?.contains('chat-feed-item')) {
-                    chatNodesToCheck.add(n);
+                    pendingChatNodes.add(n);
                 } else {
                     const parentFeed = n.closest?.('.chat-feed-item');
-                    if (parentFeed) chatNodesToCheck.add(parentFeed);
-                    n.querySelectorAll?.('.chat-feed-item').forEach(item => chatNodesToCheck.add(item));
+                    if (parentFeed) pendingChatNodes.add(parentFeed);
+                    n.querySelectorAll?.('.chat-feed-item').forEach(item => pendingChatNodes.add(item));
                 }
             }
         }
 
-        chatNodesToCheck.forEach(handleChatFeedItem);
-        if (shouldCheckDeath) checkAndHandleDeath();
-        if (shouldScanRally) scanWorldRallyJoinSlot();
+        if (!rafScheduled && (pendingCheckDeath || pendingScanRally || pendingChatNodes.size > 0)) {
+            rafScheduled = true;
+            requestAnimationFrame(flushMutations);
+        }
     });
     observer.observe(document.body, {
         childList: true,
