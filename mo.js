@@ -267,7 +267,7 @@
     const ALL_SELL_GRADES = ["노멀", "매직", "레어"];
     const ALL_BASE_QUALITIES = ["하급", "일반", "상급"];
     const SELL_OPTION_DEFS = [
-        { key: "crit_chance", label: "치명타 확률", regex: /치명타\s*확률\s*\+\s*\d+/ },
+        { key: "crit_chance", label: "치명타 점수", regex: /치명타\s*점수\s*\+\s*\d+/ },
         { key: "crit_damage", label: "치명타 피해량", regex: /치명타\s*피해량\s*\+\s*\d+\s*%/ },
         { key: "attack_speed", label: "공격속도", regex: /공격\s*속도\s*\+\s*\d+\s*%/ },
         { key: "skill_haste", label: "스킬 가속", regex: /스킬\s*가속\s*\+\s*\d+/ },
