@@ -290,7 +290,8 @@
         "고목뿔 반지",
         "교차뿔 목걸이",
         "숲 사슴",
-        "이끼뿔 지팡이"
+        "이끼뿔 지팡이",
+        "밀물진주 반지"
     ];
 
     function isShopSellExcludedItem(slot, headingText = "") {
