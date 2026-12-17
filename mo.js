@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.74
+// @name         모닥 온라인 자동화 v4.75
 // @namespace    http://tampermonkey.net/
-// @version      4.74
+// @version      4.75
 // @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 상점 등급/옵션별 판매, 강화/보관함 정비, 팀난투 자동)
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -32,7 +32,7 @@
         };
     }
 
-    const BOT_VERSION = "4.74";
+    const BOT_VERSION = "4.75";
     const DEBUG_HELPERS = false;
     const WRONG_PANEL_SELECTOR = 'section.job-panel, [aria-labelledby="promotion-title"], section.shop-panel, .dialogue-box';
     const ALL_WRONG_NPC_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}, button[aria-label="강화소 닫기"]`;
@@ -271,7 +271,7 @@
         { key: "crit_damage", label: "치명타 피해량", regex: /치명타\s*피해량\s*\+\s*\d+\s*%/ },
         { key: "attack_speed", label: "공격속도", regex: /공격\s*속도\s*\+\s*\d+\s*%/ },
         { key: "skill_haste", label: "스킬 가속", regex: /스킬\s*가속\s*\+\s*\d+/ },
-        { key: "evasion", label: "회피 확률", regex: /회피\s*확률\s*\+\s*\d+/ },
+        { key: "evasion", label: "회피 점수", regex: /회피\s*점수\s*\+\s*\d+/ },
         { key: "hp", label: "HP", regex: /\bHP\s*\+\s*\d+/i },
         { key: "hp_regen", label: "초당 체력 회복", regex: /초당\s*체력\s*\+\s*\d+\s*회복/ },
         { key: "on_kill_hp", label: "적 처치 시 체력 회복", regex: /적\s*처치\s*시\s*체력\s*\+\s*\d+\s*회복/ },
