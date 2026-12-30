@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.78
+// @name         모닥 온라인 자동화 v4.81
 // @namespace    http://tampermonkey.net/
-// @version      4.78
-// @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 낚시, 상점 등급/옵션별 판매, 강화/보관함 정비)
+// @version      4.81
+// @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 낚시, 백그라운드 유지, 상점 등급/옵션별 판매, 강화/보관함 정비)
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -11,6 +11,104 @@
 
 (function() {
     'use strict';
+
+    // 창이 최소화되거나 가려져도 게임과 봇이 계속 돌도록 하는 우회 코드.
+    // 페이지에는 항상 보이는 상태로 알리고, 숨겨진 동안에는 Web Worker 틱이 rAF와 타이머를 대신 실행한다.
+    (function keepAliveInBackground() {
+        const realHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden').get.bind(document);
+        const native = {
+            raf: window.requestAnimationFrame.bind(window),
+            caf: window.cancelAnimationFrame.bind(window),
+            setTimeout: window.setTimeout.bind(window),
+            clearTimeout: window.clearTimeout.bind(window),
+            clearInterval: window.clearInterval.bind(window)
+        };
+        let worker;
+        try {
+            const code = 'let t; onmessage = e => { clearInterval(t); if (e.data) t = setInterval(() => postMessage(0), 33); };';
+            worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+        } catch (e) {
+            console.warn('백그라운드 유지 기능을 켤 수 없습니다:', e);
+            return;
+        }
+
+        const frames = new Map();
+        const timers = new Map();
+        let seq = 1e9; // 네이티브 타이머 ID와 겹치지 않게 큰 값에서 시작
+
+        const runFrame = (id, ts) => {
+            const frame = frames.get(id);
+            if (!frame) return;
+            frames.delete(id);
+            native.caf(frame.nativeId);
+            frame.cb(ts);
+        };
+        window.requestAnimationFrame = cb => {
+            const id = ++seq;
+            frames.set(id, { cb, nativeId: native.raf(ts => runFrame(id, ts)) });
+            return id;
+        };
+        window.cancelAnimationFrame = id => {
+            const frame = frames.get(id);
+            if (!frame) return native.caf(id);
+            frames.delete(id);
+            native.caf(frame.nativeId);
+        };
+
+        const runTimer = id => {
+            const timer = timers.get(id);
+            if (!timer) return;
+            native.clearTimeout(timer.nativeId);
+            if (timer.repeat) arm(id, timer);
+            else timers.delete(id);
+            timer.cb(...timer.args);
+        };
+        const arm = (id, timer) => {
+            timer.due = performance.now() + timer.delay;
+            timer.nativeId = native.setTimeout(runTimer, timer.delay, id);
+        };
+        const addTimer = (repeat, cb, delay, args) => {
+            const id = ++seq;
+            const timer = { cb, args, repeat, delay: Math.max(repeat ? 4 : 0, Number(delay) || 0) };
+            timers.set(id, timer);
+            arm(id, timer);
+            return id;
+        };
+        const removeTimer = (id, fallback) => {
+            const timer = timers.get(id);
+            if (!timer) return fallback(id);
+            timers.delete(id);
+            native.clearTimeout(timer.nativeId);
+        };
+        const nativeSetInterval = window.setInterval.bind(window);
+        window.setTimeout = (cb, delay, ...args) =>
+            typeof cb === 'function' ? addTimer(false, cb, delay, args) : native.setTimeout(cb, delay, ...args);
+        window.setInterval = (cb, delay, ...args) =>
+            typeof cb === 'function' ? addTimer(true, cb, delay, args) : nativeSetInterval(cb, delay, ...args);
+        window.clearTimeout = id => removeTimer(id, native.clearTimeout);
+        window.clearInterval = id => removeTimer(id, native.clearInterval);
+
+        // 콜백 하나에서 오류가 나도 나머지는 계속 실행
+        const safely = fn => {
+            try { fn(); } catch (e) { native.setTimeout(() => { throw e; }); }
+        };
+        worker.onmessage = () => {
+            if (!realHidden()) return;
+            const now = performance.now();
+            for (const [id, timer] of [...timers]) {
+                if (timer.due <= now) safely(() => runTimer(id));
+            }
+            for (const id of [...frames.keys()]) safely(() => runFrame(id, now));
+        };
+
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        window.addEventListener('visibilitychange', e => {
+            e.stopImmediatePropagation();
+            worker.postMessage(realHidden());
+        }, true);
+        worker.postMessage(realHidden());
+    })();
 
     function formatTimeNow() {
         const now = new Date();
@@ -32,7 +130,7 @@
         };
     }
 
-    const BOT_VERSION = "4.78";
+    const BOT_VERSION = "4.81";
     const DEBUG_HELPERS = false;
     const WRONG_PANEL_SELECTOR = 'section.job-panel, [aria-labelledby="promotion-title"], section.shop-panel, .dialogue-box';
     const ALL_WRONG_NPC_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}, button[aria-label="강화소 닫기"]`;
@@ -58,7 +156,7 @@
         "모닥마을": { x: 317.50, y: 268.50 },
         "붉은숲 외곽": { x: -20.00, y: 567.25 },
         "그늘숲": { x: 347.50, y: 383.50 },
-        "망자의 묘지": { x: 780.00, y: 374.78 },
+        "망자의 묘지": { x: 780.00, y: 374.81 },
         "잊혀진 고성": { x: 960.00, y: 237.25 },
         "뼈바람 협곡": { x: 145.00, y: 442.25 },
         "붉은숲 피난처": { x: 130.00, y: 632.25 },
@@ -213,7 +311,7 @@
             { to: "평원", portal: { x: 380.00, y: 367.25 } }
         ],
         "황야": [
-            { to: "모닥섬 선착장", portal: { x: 692.50, y: 444.78 } },
+            { to: "모닥섬 선착장", portal: { x: 692.50, y: 444.81 } },
             { to: "망자의 묘지", portal: { x: 692.50, y: 371.00 } },
             { to: "평원", portal: { x: 540.00, y: 367.25 } }
         ],
@@ -235,7 +333,7 @@
         ],
         "뼈바람 협곡": [
             { to: "그늘숲", portal: { x: 152.50, y: 416.00 } },
-            { to: "스컬킹의 전쟁요새", portal: { x: 275.00, y: 484.78 } },
+            { to: "스컬킹의 전쟁요새", portal: { x: 275.00, y: 484.81 } },
             { to: "붉은숲 외곽", portal: { x: 62.50, y: 526.00 } },
             { to: "수호자의 안식처", portal: { x: 190.00, y: 539.75 } }
         ],
@@ -381,6 +479,7 @@
     let isHandlingDeath = false;
     let isUiCollapsed = false;
     const defeatedBosses = new Set();
+    let onBossKilledForTimer = () => {}; // 보스 타이머 UI가 생성되면 교체됨
 
     let lastRallyScanBoss = "";
 
@@ -2323,6 +2422,7 @@
             console.log(`🏆 [처치 확정] [${idx}] ${BOSS_TARGETS[idx]?.name || "대상"} ${reason ? `(${reason})` : ""}`);
         }
         defeatedBosses.add(idx);
+            onBossKilledForTimer(idx);
         setBossCooldown(idx);
     }
 
@@ -2829,6 +2929,81 @@
         return html;
     }
 
+    // 💡 가장 빨리 출현하는 보스 1마리를 패널 하단에 표시 (게임의 월드 타이머 API 사용)
+    const ZONE_BOSS_INDEX = {
+        forgotten_castle_archive: 0, forgotten_castle_arsenal: 1, forgotten_castle_central: 2, graveyard: 3,
+        meadow: 4, wasteland: 5, mistwood: 6, shadefront: 7, eldergrove: 8, crimson_refuge: 9,
+        twin_grove: 10, shipwreck_cavern: 11, pirate_hideout: 12, mainland_coast: 13, mainland_harbor: 14
+    };
+
+    function startBossTimerUI(panel) {
+        const nameEl = panel.querySelector('#boss-timer-name');
+        const timeEl = panel.querySelector('#boss-timer-time');
+        let timers = [];
+        let clockOffset = 0; // 서버 시각 - PC 시각
+        let lastFetchAt = 0;
+
+        // 처치(전리품/공략 성공) 확인된 보스: 서버 응답이 '출현 중'으로 남아 있어도 목록에서 제외
+        const killedAt = new Map();
+
+        const fetchTimers = async () => {
+            lastFetchAt = Date.now();
+            try {
+                const res = await fetch('https://api.modakmmo.com/api/v1/world-timers', {
+                    credentials: 'include',
+                    cache: 'no-store',
+                    headers: { 'X-Modak-Client-Id': localStorage.getItem('modak.identity.client-id.v1') || '' }
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                clockOffset = data.server_time - Date.now();
+                timers = data.timers.filter(t => ZONE_BOSS_INDEX[t.zone_id] !== undefined);
+                // 서버가 다음 출현 대기로 바뀌면 제외 표시 해제
+                for (const t of timers) {
+                    if (!t.active && t.next_spawn_at > data.server_time) killedAt.delete(ZONE_BOSS_INDEX[t.zone_id]);
+                }
+            } catch (e) {
+                console.warn('보스 시간 조회 실패:', e.message);
+            }
+        };
+
+        const render = () => {
+            const now = Date.now() + clockOffset;
+            // 1분마다 갱신, 출현 중이거나 출현 시각이 지난 항목이 있으면 5초 간격으로 다시 확인
+            const pending = timers.some(t => t.active || t.next_spawn_at <= now);
+            if (Date.now() - lastFetchAt > (pending ? 5000 : 60000)) fetchTimers();
+
+            const isKilled = t => Date.now() - (killedAt.get(ZONE_BOSS_INDEX[t.zone_id]) || 0) < 10 * 60 * 1000;
+            const next = timers.find(t => t.active && !isKilled(t)) || timers
+                .filter(t => !t.active && t.next_spawn_at > now)
+                .sort((a, b) => a.next_spawn_at - b.next_spawn_at)[0];
+            if (!next) return;
+
+            const boss = BOSS_TARGETS[ZONE_BOSS_INDEX[next.zone_id]];
+            nameEl.textContent = `👹 ${boss.name} (${boss.map})`;
+            nameEl.title = nameEl.textContent;
+            if (next.active) {
+                timeEl.textContent = '출현 중';
+                timeEl.style.color = '#ff8a80';
+                return;
+            }
+            const sec = Math.ceil((next.next_spawn_at - now) / 1000);
+            const h = Math.floor(sec / 3600);
+            const mm = String(Math.floor(sec / 60) % 60).padStart(2, '0');
+            const ss = String(sec % 60).padStart(2, '0');
+            timeEl.textContent = h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+            timeEl.style.color = '#ffd54f';
+        };
+
+        onBossKilledForTimer = idx => {
+            killedAt.set(Number(idx), Date.now());
+            fetchTimers().then(render);
+        };
+
+        fetchTimers();
+        setInterval(render, 1000);
+    }
+
     // 💡 설정 UI (헤더 1번 레이아웃: 전체 ON/OFF + 접기)
     function createSettingsUI() {
         if (document.getElementById('modak-bot-settings-ui')) return;
@@ -3046,8 +3221,13 @@
                     </div>
                 </div>
             </div>
+            <div id="boss-timer-row" style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:7px 14px;border-top:1px solid #444;font-size:11px;">
+                <span id="boss-timer-name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">보스 시간 확인 중</span>
+                <span id="boss-timer-time" style="font-weight:bold;color:#ffd54f;white-space:nowrap;"></span>
+            </div>
         `;
         document.body.appendChild(panel);
+        startBossTimerUI(panel);
 
         const maintCommonBoxEl = panel.querySelector('#maint-common-box');
         const shopOptionsAreaEl = panel.querySelector('#shop-options-area');
@@ -3679,6 +3859,7 @@
         window.testStorage = visitStorageAndDeposit;
         window.testRallyJoin = tryJoinBossViaRally;
         window.testRallyReturn = tryReturnViaRally;
+        window.testMarkDefeated = markBossDefeated;
     }
 
     console.log(`모닥 온라인 자동화 v${BOT_VERSION} 로딩 완료!`);
