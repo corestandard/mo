@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         모닥 온라인 자동화 v4.75
+// @name         모닥 온라인 자동화 v4.78
 // @namespace    http://tampermonkey.net/
-// @version      4.75
-// @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 상점 등급/옵션별 판매, 강화/보관함 정비, 팀난투 자동)
+// @version      4.78
+// @description  모닥 온라인 레이드/월보 분리 자동화 (단일 출동, 56초 합류 대기, 전투 참여/복귀, 포탈 보정, 낚시, 상점 등급/옵션별 판매, 강화/보관함 정비)
 // @match        https://modakmmo.com/*
 // @updateURL    https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
 // @downloadURL  https://raw.githubusercontent.com/corestandard/mo/refs/heads/main/mo.js
@@ -32,57 +32,65 @@
         };
     }
 
-    const BOT_VERSION = "4.75";
+    const BOT_VERSION = "4.78";
     const DEBUG_HELPERS = false;
     const WRONG_PANEL_SELECTOR = 'section.job-panel, [aria-labelledby="promotion-title"], section.shop-panel, .dialogue-box';
     const ALL_WRONG_NPC_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}, button[aria-label="강화소 닫기"]`;
     const NON_REFORGE_WRONG_SELECTORS = `section.storage-panel, ${WRONG_PANEL_SELECTOR}`;
     const CAMP_ORDER = [
-        "모닥 마을",
-        "왕성",
-        "해안 마을",
-        "난파선 해변",
+        "모닥마을",
+        "붉은숲 외곽",
+        "그늘숲",
+        "망자의 묘지",
+        "잊혀진 고성",
+        "뼈바람 협곡",
         "붉은숲 피난처",
         "고요한 숲길",
-        "뼈바람 협곡",
-        "잊혀진 고성 중앙부",
-        "망자의 묘지"
+        "모닥섬 선착장",
+        "난파선 해변",
+        "해안 마을",
+        "성하 들녘",
+        "왕성"
     ];
 
     // 💡 [전체 캠프파이어 좌표 - 최신 맵 기준 갱신]
     const CAMPFIRES = {
-        "모닥 마을": { x: 167.81, y: 256.69, wpIndex: 0 },
-        "망자의 묘지": { x: 579.00, y: 338.75, wpIndex: 1 },
-        "잊혀진 고성 중앙부": { x: 819.00, y: 171.25, wpIndex: 2 },
-        "뼈바람 협곡": { x: 126.50, y: 472.42, wpIndex: 3 },
-        "붉은숲 피난처": { x: 64.00, y: 646.25, wpIndex: 4 },
-        "고요한 숲길": { x: 251.50, y: 710.00, wpIndex: 5 },
-        "난파선 해변": { x: 829.00, y: 645.00, wpIndex: 6 },
-        "해안 마을": { x: 1051.50, y: 731.25, wpIndex: 7 },
-        "왕성": { x: 1366.50, y: 726.25, wpIndex: 8 }
+        "모닥마을": { x: 317.50, y: 268.50 },
+        "붉은숲 외곽": { x: -20.00, y: 567.25 },
+        "그늘숲": { x: 347.50, y: 383.50 },
+        "망자의 묘지": { x: 780.00, y: 374.78 },
+        "잊혀진 고성": { x: 960.00, y: 237.25 },
+        "뼈바람 협곡": { x: 145.00, y: 442.25 },
+        "붉은숲 피난처": { x: 130.00, y: 632.25 },
+        "고요한 숲길": { x: 357.50, y: 716.00 },
+        "모닥섬 선착장": { x: 777.50, y: 487.25 },
+        "난파선 해변": { x: 1125.00, y: 746.00 },
+        "해안 마을": { x: 1362.50, y: 853.25 },
+        "성하 들녘": { x: 1530.00, y: 933.25 },
+        "왕성": { x: 1797.50, y: 848.25 }
     };
 
-    const TOWN_SHOP = { x: 121.51, y: 243.05 };
-    const TOWN_BLACKSMITH = { x: 133.39, y: 268.21 };
-    const TOWN_STORAGE = { x: 156.55, y: 263.31 };
+    const TOWN_SHOP = { x: 286.25, y: 221.63 };
+    const TOWN_BLACKSMITH = { x: 247.50, y: 278.50 };
+    const TOWN_STORAGE = { x: 283.75, y: 254.13 };
 
     // 💡 [레이드/월보 목록 (kind: 'raid' | 'boss')]
     const BOSS_TARGETS = {
-        14: { kind: "raid", map: "해안 마을", x: 1051.50, y: 731.25, name: "초거대 공성병기" },
-        10: { kind: "raid", map: "고요한 숲길", x: 201.04, y: 715.99, name: "숲길의 두 사슴" },
-        1:  { kind: "raid", map: "망국의 병기창", entryPath: [{ x: 842.97, y: 248.57 }], x: 927.39, y: 254.21, name: "망국의 마도병기" },
-        0:  { kind: "boss", map: "망국의 기록보관소", x: 720.63, y: 120.37, name: "악몽의 집합체" },
-        2:  { kind: "boss", map: "잊혀진 고성 입구", x: 697.85, y: 186.39, name: "망령 공성대장" },
-        3:  { kind: "boss", map: "망자의 묘지", x: 578.88, y: 249.15, name: "공허의 해골마도사" },
-        4:  { kind: "boss", map: "평원", x: 370.97, y: 318.19, name: "고대 점액군주" },
-        5:  { kind: "boss", map: "황야", x: 459.12, y: 391.85, name: "태양가시 거수" },
-        6:  { kind: "boss", map: "그늘숲", x: 89.69, y: 380.29, name: "스컬 워로드" },
-        7:  { kind: "boss", map: "협곡 진입로", x: 74.74, y: 443.19, name: "뼈바람 포식자" },
-        8:  { kind: "boss", map: "수호자의 안식처", x: 110.37, y: 605.32, name: "뒤틀린 태초목" },
-        9:  { kind: "boss", map: "붉은숲 피난처", x: -0.09, y: 660.75, name: "붉은송곳니 우두머리" },
-        11: { kind: "boss", map: "암초섬", x: 627.42, y: 702.69, name: "파도파괴자" },
-        12: { kind: "boss", map: "해적의 본거지", x: 561.87, y: 632.67, name: "선장 큐알" },
-        13: { kind: "boss", map: "잿빛 들판", x: 1140.05, y: 656.38, name: "철갑 채굴기" }
+        14: { kind: "raid", map: "해안 마을", x: 1327.50, y: 833.25, name: "초거대 공성병기" },
+        10: { kind: "raid", map: "고요한 숲길", x: 307.50, y: 731.00, name: "숲길의 두 사슴" },
+        1:  { kind: "raid", map: "망국의 병기창", x: 1128.75, y: 310.38, name: "망국의 마도병기" },
+        0:  { kind: "boss", map: "망국의 기록보관소", x: 851.25, y: 185.38, name: "악몽의 집합체" },
+        2:  { kind: "boss", map: "잊혀진 고성", x: 830.00, y: 242.25, name: "망령 공성대장" },
+        3:  { kind: "boss", map: "망자의 묘지", x: 780.00, y: 283.50, name: "공허의 해골마도사" },
+        4:  { kind: "boss", map: "평원", x: 538.12, y: 327.25, name: "고대 점액군주" },
+        5:  { kind: "boss", map: "황야", x: 620.00, y: 451.00, name: "태양가시 거수" },
+        6:  { kind: "boss", map: "그늘숲", x: 221.88, y: 407.25, name: "스컬 워로드" },
+        7:  { kind: "boss", map: "뼈바람 협곡", x: 197.50, y: 448.50, name: "뼈바람 포식자" },
+        8:  { kind: "boss", map: "수호자의 안식처", x: 225.00, y: 567.25, name: "뒤틀린 태초목" },
+        9:  { kind: "boss", map: "붉은숲 피난처", x: 62.50, y: 648.50, name: "붉은송곳니 우두머리" },
+        11: { kind: "boss", map: "난파선 해변", x: 990.00, y: 756.00, name: "파도파괴자" },
+        12: { kind: "boss", map: "해적의 본거지", x: 885.00, y: 656.00, name: "선장 큐알" },
+        13: { kind: "boss", map: "잿빛 들판", x: 1505.00, y: 744.50, name: "철갑 채굴기" }
     };
 
     const BOSS_ENTRIES = Object.entries(BOSS_TARGETS).map(([idx, info]) => [Number(idx), info]);
@@ -188,83 +196,99 @@
 
     // 💡 [월드맵 맵 간 연결 그래프 데이터 - 최신 좌표 반영]
     const MAP_EDGES = {
-        "모닥 마을": [
-            { to: "평원", portal: { x: 144.55, y: 228.20 } }
+        "모닥마을": [
+            { to: "평원", portal: { x: 372.50, y: 283.50 } }
+        ],
+        "붉은숲 외곽": [
+            { to: "붉은숲 피난처", portal: { x: 57.50, y: 606.00 } },
+            { to: "뼈바람 협곡", portal: { x: 60.00, y: 527.25 } }
         ],
         "평원": [
-            { to: "모닥 마을", portal: { x: 157.80, y: 234.93 } },
-            { to: "그늘숲", portal: { x: 127.35, y: 273.13 } },
-            { to: "황야", portal: { x: 264.31, y: 287.81 } }
-        ],
-        "황야": [
-            { to: "평원", portal: { x: 282.41, y: 295.00 } },
-            { to: "망자의 묘지", portal: { x: 435.78, y: 268.04 } }
-        ],
-        "망자의 묘지": [
-            { to: "황야", portal: { x: 524.75, y: 318.63 } },
-            { to: "잊혀진 고성 입구", portal: { x: 632.02, y: 265.80 } }
-        ],
-        "잊혀진 고성 입구": [
-            { to: "망자의 묘지", portal: { x: 647.86, y: 258.19 } },
-            { to: "잊혀진 고성 중앙부", portal: { x: 751.02, y: 204.87 } }
-        ],
-        "잊혀진 고성 중앙부": [
-            { to: "잊혀진 고성 입구", portal: { x: 767.75, y: 197.84 } },
-            { to: "망국의 병기창", portal: { x: 868.50, y: 196.68 } },
-            { to: "망국의 기록보관소", portal: { x: 765.57, y: 144.03 } }
-        ],
-        "망국의 병기창": [
-            { to: "잊혀진 고성 중앙부", portal: { x: 881.69, y: 204.41 }, waypoints: [{ x: 842.97, y: 248.57 }] }
-        ],
-        "망국의 기록보관소": [
-            { to: "잊혀진 고성 중앙부", portal: { x: 720.63, y: 120.37 } },
-            { to: "기억 — 망국의 마지막 날", portal: { x: 752.25, y: 98.875 } }
-        ],
-        "기억 — 망국의 마지막 날": [
-            { to: "망국의 기록보관소", portal: { x: 432.25, y: 65.875 } }
-        ],
-        "뼈바람 협곡": [
-            { to: "협곡 진입로", portal: { x: 93.94, y: 474.95 } }
-        ],
-        "협곡 진입로": [
-            { to: "뼈바람 협곡", portal: { x: 90.73, y: 468.81 } },
-            { to: "그늘숲", portal: { x: 104.58, y: 410.18 } }
+            { to: "모닥마을", portal: { x: 387.50, y: 291.00 } },
+            { to: "그늘숲", portal: { x: 382.50, y: 366.00 } },
+            { to: "황야", portal: { x: 532.50, y: 363.50 } }
         ],
         "그늘숲": [
-            { to: "평원", portal: { x: 189.58, y: 337.76 } },
-            { to: "협곡 진입로", portal: { x: 110.15, y: 406.57 } }
+            { to: "뼈바람 협곡", portal: { x: 157.50, y: 413.50 } },
+            { to: "평원", portal: { x: 380.00, y: 367.25 } }
         ],
-        "붉은숲 피난처": [
-            { to: "수호자의 안식처", portal: { x: 125.77, y: 635.33 } },
-            { to: "고요한 숲길", portal: { x: 35.06, y: 660.16 } }
+        "황야": [
+            { to: "모닥섬 선착장", portal: { x: 692.50, y: 444.78 } },
+            { to: "망자의 묘지", portal: { x: 692.50, y: 371.00 } },
+            { to: "평원", portal: { x: 540.00, y: 367.25 } }
+        ],
+        "망자의 묘지": [
+            { to: "황야", portal: { x: 707.50, y: 363.50 } },
+            { to: "잊혀진 고성", portal: { x: 852.50, y: 291.00 } }
+        ],
+        "잊혀진 고성": [
+            { to: "망국의 왕좌", portal: { x: 1012.50, y: 211.00 } },
+            { to: "망자의 묘지", portal: { x: 866.25, y: 284.13 } },
+            { to: "망국의 병기창", portal: { x: 1058.75, y: 261.63 } },
+            { to: "망국의 기록보관소", portal: { x: 886.25, y: 200.38 } }
+        ],
+        "망국의 병기창": [
+            { to: "잊혀진 고성", portal: { x: 1067.50, y: 266.00 } }
+        ],
+        "망국의 기록보관소": [
+            { to: "잊혀진 고성", portal: { x: 876.25, y: 195.38 } }
+        ],
+        "뼈바람 협곡": [
+            { to: "그늘숲", portal: { x: 152.50, y: 416.00 } },
+            { to: "스컬킹의 전쟁요새", portal: { x: 275.00, y: 484.78 } },
+            { to: "붉은숲 외곽", portal: { x: 62.50, y: 526.00 } },
+            { to: "수호자의 안식처", portal: { x: 190.00, y: 539.75 } }
+        ],
+        "스컬킹의 전쟁요새": [
+            { to: "뼈바람 협곡", portal: { x: 375.00, y: 477.25 } }
         ],
         "수호자의 안식처": [
-            { to: "붉은숲 피난처", portal: { x: 136.93, y: 628.94 } }
+            { to: "붉은숲 피난처", portal: { x: 222.50, y: 603.50 } },
+            { to: "뼈바람 협곡", portal: { x: 192.50, y: 541.00 } }
+        ],
+        "붉은숲 피난처": [
+            { to: "수호자의 안식처", portal: { x: 212.50, y: 611.00 } },
+            { to: "붉은숲 외곽", portal: { x: 60.00, y: 607.25 } },
+            { to: "고요한 숲길", portal: { x: 187.50, y: 696.00 } }
         ],
         "고요한 숲길": [
-            { to: "붉은숲 피난처", portal: { x: 51.72, y: 670.36 } }
+            { to: "붉은숲 피난처", portal: { x: 222.50, y: 713.50 } },
+            { to: "숲의 심장", portal: { x: 375.00, y: 712.25 } }
+        ],
+        "숲의 심장": [
+            { to: "고요한 숲길", portal: { x: 432.50, y: 683.50 } }
+        ],
+        "모닥섬 선착장": [
+            { to: "황야", portal: { x: 702.50, y: 449.75 } },
+            { to: "난파선 해변", portal: { x: 820.00, y: 511.00 } }
         ],
         "난파선 해변": [
-            { to: "암초섬", portal: { x: 728.41, y: 661.72 } }
-        ],
-        "암초섬": [
-            { to: "난파선 해변", portal: { x: 714.20, y: 667.29 } },
-            { to: "해적의 본거지", portal: { x: 608.95, y: 682.00 }, waypoints: [{ x: 630.83, y: 704.08 }] }
+            { to: "해적의 본거지", portal: { x: 955.00, y: 718.50 } }
         ],
         "해적의 본거지": [
-            { to: "암초섬", portal: { x: 596.47, y: 676.46 } },
-            { to: "해안 마을", portal: { x: 546.50, y: 673.75 } }
+            { to: "난파선 해변", portal: { x: 942.50, y: 712.25 } },
+            { to: "해안 마을", portal: { x: 872.50, y: 699.75 } }
         ],
         "해안 마을": [
-            { to: "잿빛 들판", portal: { x: 1146.27, y: 719.16 } },
-            { to: "해적의 본거지", portal: { x: 1021.50, y: 713.75 } }
+            { to: "잿빛 들판", portal: { x: 1477.50, y: 830.75 } },
+            { to: "성하 들녘", portal: { x: 1405.00, y: 910.75 } },
+            { to: "해적의 본거지", portal: { x: 1332.50, y: 835.75 } }
+        ],
+        "성하 들녘": [
+            { to: "해안 마을", portal: { x: 1412.50, y: 914.50 } },
+            { to: "왕성", portal: { x: 1607.50, y: 895.75 } }
         ],
         "잿빛 들판": [
-            { to: "해안 마을", portal: { x: 1153.94, y: 713.90 } },
-            { to: "왕성", portal: { x: 1229.03, y: 701.41 } }
+            { to: "해안 마을", portal: { x: 1485.00, y: 827.00 } },
+            { to: "왕성", portal: { x: 1602.50, y: 813.25 } }
         ],
         "왕성": [
-            { to: "잿빛 들판", portal: { x: 1238.94, y: 705.03 }, waypoints: [{ x: 1310.96, y: 746.26 }] }
+            { to: "공중전함 드레드", portal: { x: 1822.50, y: 855.75 } },
+            { to: "잿빛 들판", portal: { x: 1610.00, y: 817.00 } },
+            { to: "성하 들녘", portal: { x: 1615.00, y: 892.00 } }
+        ],
+        "공중전함 드레드": [
+            { to: "왕성", portal: { x: 1672.50, y: 711.75 } }
         ]
     };
 
@@ -318,12 +342,9 @@
     }
 
     let isMasterBotEnabled = localStorage.getItem('modak_master_bot_enabled') !== 'false';
-    let isArenaAutoEnabled = localStorage.getItem('modak_arena_auto_enabled') === 'true';
-    if (isMasterBotEnabled && isArenaAutoEnabled) {
-        isArenaAutoEnabled = false;
-        localStorage.setItem('modak_arena_auto_enabled', 'false');
-    }
-
+    let isFishingEnabled = false;
+    let fishingRunToken = 0;
+    let fishingSpot = null;
     let selectedHuntingGround = localStorage.getItem('modak_default_ground') || "";
     let isRaidHuntingEnabled = localStorage.getItem('modak_raid_hunt_enabled') !== 'false';
     let isBossHuntingEnabled = localStorage.getItem('modak_boss_hunt_enabled') !== 'false';
@@ -362,13 +383,6 @@
     const defeatedBosses = new Set();
 
     let lastRallyScanBoss = "";
-
-    // 💡 팀난투 자동화 상태 변수
-    let isArenaLoopRunning = false;
-    let arenaRunToken = 0;
-    let latestArenaMatchedAt = 0;
-    let latestArenaResultAt = 0;
-    let latestArenaResultText = "";
 
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const randomSleep = (minMs, maxMs) => new Promise(r => setTimeout(r, Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs));
@@ -495,6 +509,10 @@
     }
 
     async function ensureAutoHuntingAfterRally(contextLabel = "") {
+        if (isFishingEnabled && contextLabel === "돌아가기") {
+            await setAutoHunting(false);
+            return;
+        }
         if (!isMasterBotEnabled || isHandlingDeath || isDead()) return;
         if (!isAutoHuntingActive()) {
             console.log(`⚔️ [자동 사냥 ON] ${contextLabel ? `${contextLabel} 후 ` : ''}자동 사냥이 꺼져 있어 활성화합니다.`);
@@ -673,7 +691,8 @@
                     const curPos = getCoords();
                     const movedDist = (prevPos && curPos) ? Math.hypot(curPos.x - prevPos.x, curPos.y - prevPos.y) : 0;
 
-                    if ((curMap && curMap !== prevMap) || movedDist > 12 || !getWorldRallyReturnButton()) {
+                    // 클릭 직후에는 버튼이 잠시 비활성화되므로, 사라짐 판정은 2초 뒤부터 인정
+                    if ((curMap && curMap !== prevMap) || movedDist > 12 || (!getWorldRallyReturnButton() && Date.now() - waitStart > 2000)) {
                         await randomSleep(300, 500);
                         console.log(`✅ [월드 랠리 복귀 완료] 현재 위치: '${curMap}'`);
                         await ensureAutoHuntingAfterRally("돌아가기");
@@ -954,7 +973,7 @@
     }
 
     function getMountButton() {
-        return document.querySelector('.hud-movement-actions button.quick-action-slot[aria-label="탑승"], .hud-movement-actions button.quick-action-slot[aria-label="내리기"]') ||
+        return document.querySelector('.quick-action-grid button.quick-action-slot[aria-label="탑승"], .quick-action-grid button.quick-action-slot[aria-label="내리기"]') ||
                document.querySelector('button.quick-action-slot[title*="탑승"], button.quick-action-slot[title*="내리기"]');
     }
 
@@ -1262,7 +1281,7 @@
             console.log(`  -> [포탈 직행] 캠프파이어 없이 포탈 ${walkPath.length}회 경유로 최단 이동합니다.`);
             const walkOk = await walkSteps(walkPath, token, watchBossIdx);
             if (walkOk === "rally_ready" || walkOk) return walkOk;
-            if (targetMap === "모닥 마을") {
+            if (targetMap === "모닥마을") {
                 console.log("  -> [포탈 직행 실패] 비상 마을 귀환(B)으로 전환합니다.");
                 return await smartReturnTown(token);
             }
@@ -1274,7 +1293,7 @@
             const campWalkOk = await walkSteps(startCampRoute.path, token, watchBossIdx);
             if (campWalkOk === "rally_ready") return "rally_ready";
             if (!campWalkOk) {
-                if (targetMap === "모닥 마을") {
+                if (targetMap === "모닥마을") {
                     console.log("  -> [캠프파이어 이동 실패] 비상 마을 귀환(B)으로 전환합니다.");
                     return await smartReturnTown(token);
                 }
@@ -1297,8 +1316,7 @@
                 if (!ok) return false;
 
                 const dests = Array.from(document.getElementsByClassName("waypoint-destination"));
-                const wpIdx = CAMPFIRES[bestTargetCamp].wpIndex;
-                const matchedDest = dests.find(d => (d.textContent || "").includes(bestTargetCamp)) || dests[wpIdx];
+                const matchedDest = dests.find(d => (d.textContent || "").replace(/\s+/g, "").includes(bestTargetCamp.replace(/\s+/g, "")));
 
                 if (matchedDest) {
                     forceClickElement(matchedDest);
@@ -1360,9 +1378,9 @@
     }
 
     async function prepareTownNpcVisit(label, token) {
-        const inTown = await navigateToMap("모닥 마을", token);
+        const inTown = await navigateToMap("모닥마을", token);
         if (!inTown || inTown === "rally_ready") {
-            console.log(`  -> [${label} 건너뜀] 모닥 마을 이동 중단/실패`);
+            console.log(`  -> [${label} 건너뜀] 모닥마을 이동 중단/실패`);
             return false;
         }
         return !isAborted(token);
@@ -1566,7 +1584,7 @@
         return false;
     }
 
-    // 💡 모닥 마을 상점 판매 루틴 (등급 일괄 판매 + 옵션/베이스 스탯 OR 선택 판매)
+    // 💡 모닥마을 상점 판매 루틴 (등급 일괄 판매 + 옵션/베이스 스탯 OR 선택 판매)
     async function visitShopAndSellItems(token = runToken) {
         const activeOptionDefs = SELL_OPTION_DEFS.filter(def => shopSellOptions.includes(def.key));
         const hasGradeSell = isShopSellEnabled && shopSellGrades.length > 0;
@@ -1717,7 +1735,7 @@
         await closeShopPanel();
     }
 
-    // 💡 모닥 마을 대장장이 +1~+9 선택형 자동 강화 루틴
+    // 💡 모닥마을 대장장이 +1~+9 선택형 자동 강화 루틴
     async function visitBlacksmithAndEnhance(token = runToken) {
         const targetLabel = `+${autoEnhanceTargetLevel}`;
         console.log(`\n🔨 [대장장이 방문] ${targetLabel} 자동 강화를 위해 대장장이로 이동합니다.`);
@@ -1887,7 +1905,7 @@
 
     // 💡 [보관함 자동 예치 루틴 — 남은 빈칸만큼만 선택]
     async function visitStorageAndDeposit(token = runToken) {
-        console.log("\n📦 [보관함 방문] 가방에 남은 아이템을 보관하기 위해 모닥 마을 보관함으로 이동합니다.");
+        console.log("\n📦 [보관함 방문] 가방에 남은 아이템을 보관하기 위해 모닥마을 보관함으로 이동합니다.");
         if (!await prepareTownNpcVisit("보관함", token)) return;
 
         const storageCloseSelector = 'button[aria-label="보관함 닫기"]';
@@ -2004,7 +2022,7 @@
     }
 
     function getTownPortalButton() {
-        return document.querySelector('.hud-movement-actions button.quick-action-slot[aria-label="마을 귀환"], .hud-movement-actions button.quick-action-slot[aria-label="귀환 취소"]');
+        return document.querySelector('.quick-action-grid button.quick-action-slot[aria-label="마을 귀환"], .quick-action-grid button.quick-action-slot[aria-label="귀환 취소"]');
     }
     function isTownPortalActive() {
         const btn = getTownPortalButton();
@@ -2012,7 +2030,7 @@
         return btn.classList.contains('is-active') || btn.getAttribute('aria-label') === '귀환 취소';
     }
     async function smartReturnTown(token = runToken) {
-        if (getCurrentMapName() === "모닥 마을") return true;
+        if (getCurrentMapName() === "모닥마을") return true;
         await closeStorageAndWrongPanels();
         simulateKey('Escape');
         await sleep(200);
@@ -2021,7 +2039,7 @@
 
         for (let attempt = 1; attempt <= 10; attempt++) {
             if (isAborted(token)) return false;
-            if (getCurrentMapName() === "모닥 마을") return true;
+            if (getCurrentMapName() === "모닥마을") return true;
 
             const portalBtn = getTownPortalButton();
             if (portalBtn && !isTownPortalActive()) forceClickElement(portalBtn);
@@ -2033,7 +2051,7 @@
             while (Date.now() - castStart < 3800) {
                 await sleep(200);
                 if (isAborted(token)) return false;
-                if (getCurrentMapName() === "모닥 마을") return true;
+                if (getCurrentMapName() === "모닥마을") return true;
                 if (!isTownPortalActive() && Date.now() - castStart > 1200) {
                     isInterrupted = true;
                     break;
@@ -2104,14 +2122,14 @@
                 }
 
                 if (!isAborted(token)) {
-                    if (getCurrentMapName() === "모닥 마을") {
+                    if (getCurrentMapName() === "모닥마을") {
                         const afterSlots = await checkInventorySlotCount();
                         if (afterSlots !== null && afterSlots >= shopSellSlotThreshold && (beforeSlots - afterSlots) < 5) {
                             maintenancePauseUntil = Date.now() + 10 * 60 * 1000;
                             console.log(`🛑 [정비 일시 유예] 정비 후 가방 감소폭이 미미하여(${beforeSlots}칸 ➔ ${afterSlots}칸) 무한 왕복 방지를 위해 10분간 정비를 중지합니다.`);
                         }
                     } else {
-                        console.log("⚠️ [정비 미완료] 모닥 마을 이동 실패로 정비가 수행되지 않았습니다. (유예 미적용)");
+                        console.log("⚠️ [정비 미완료] 모닥마을 이동 실패로 정비가 수행되지 않았습니다. (유예 미적용)");
                     }
                 }
             } else if (slots !== null) {
@@ -2125,6 +2143,20 @@
 
         if (hasActiveBoss()) {
             console.log("⚔️ [출동 대상 감지] 레이드/월보 출동으로 즉시 전환합니다.");
+            return;
+        }
+
+        if (isFishingEnabled && fishingSpot) {
+            await setAutoHunting(false);
+            if (!isAtFishingSpot()) {
+                if (getCurrentMapName() !== fishingSpot.map && !await navigateToMap(fishingSpot.map, token)) return;
+                if (isAborted(token) || hasActiveBoss()) return;
+                await ensureMount(3, token);
+                await glideToTarget(fishingSpot.x, fishingSpot.y, 3, 2.4, 20, token);
+            }
+            console.log("--- [낚시 위치 복귀] ---");
+            lastRallyScanBoss = "";
+            scanWorldRallyJoinSlot();
             return;
         }
 
@@ -2462,7 +2494,7 @@
             const settleStart = Date.now();
             while (Date.now() - settleStart < 5000) {
                 const curMap = getCurrentMapName();
-                if (!isDead() && curMap && (curMap === "모닥 마을" || (defaultTarget && curMap === defaultTarget.map) || curMap !== beforeMap)) {
+                if (!isDead() && curMap && (curMap === "모닥마을" || (defaultTarget && curMap === defaultTarget.map) || curMap !== beforeMap)) {
                     if (getCoords()) break;
                 }
                 await sleep(200);
@@ -2490,175 +2522,72 @@
         }
     }
 
-    // 💡 [팀난투 자동화 제어기]
-    function getArenaMenuButton() {
-        return Array.from(document.querySelectorAll('.quick-menu-items button.quick-menu-item')).find(btn => {
-            const meta = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.textContent || ''}`;
-            return meta.includes("팀 난투") || meta.includes("팀난투");
-        });
+    // 💡 [낚시 자동화] F로 던지기 → 입질(data-bite) 시 F → 결과창에서 F (다시 던지기)
+    // 낚시 위치를 벗어나면(보스 출동·정비) 멈추고, 돌아오면 이어서 낚시한다.
+    function isAtFishingSpot() {
+        if (!fishingSpot || getCurrentMapName() !== fishingSpot.map) return false;
+        const pos = getCoords();
+        return Boolean(pos) && Math.hypot(pos.x - fishingSpot.x, pos.y - fishingSpot.y) <= 8;
     }
 
-    function getArenaTeamTabButton() {
-        return document.getElementById('brawl-tab-team') ||
-               Array.from(document.querySelectorAll('.arena-tabs button[role="tab"]')).find(
-                   b => (b.textContent || "").trim() === "편성"
-               );
-    }
+    async function runFishingLoop(token, onStop) {
+        console.log(`🎣 [낚시 자동] 시작합니다. (${fishingSpot.map} ${fishingSpot.x.toFixed(1)}, ${fishingSpot.y.toFixed(1)})`);
+        let failedCasts = 0;
+        let awaySince = 0;
 
-    function getArenaFeaturedTabButton() {
-        return document.getElementById('brawl-tab-featured') ||
-               Array.from(document.querySelectorAll('.arena-tabs button[role="tab"]')).find(
-                   b => (b.textContent || "").trim().includes("피처 경기")
-               );
-    }
+        while (token === fishingRunToken) {
+            const isBusy = isReturning || isReturningViaRally || isHandlingDeath || isDead();
 
-    function getArenaChallengeButton() {
-        const btn = Array.from(document.querySelectorAll('.arena-content button.arena-primary, button.arena-primary')).find(
-            b => (b.textContent || "").trim().includes("바로 도전")
-        );
-        if (!btn) return null;
-        if (btn.disabled || btn.hasAttribute('disabled') || btn.getAttribute('aria-disabled') === 'true') return null;
-        const rect = btn.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) return null;
-        return btn;
-    }
-
-    function getArenaExitButton() {
-        return document.querySelector('section.arena-match-view button.arena-watch-exit, button.arena-watch-exit');
-    }
-
-    async function waitForArenaCondition(checkFn, timeoutMs, token, intervalMs = 200) {
-        const start = Date.now();
-        while (Date.now() - start < timeoutMs) {
-            if (!isArenaAutoEnabled || token !== arenaRunToken) return false;
-            const res = checkFn();
-            if (res) return res;
-            await sleep(intervalMs);
-        }
-        return false;
-    }
-
-    async function cycleFeaturedToTeamForChallenge(token, maxCycles = 15) {
-        for (let cycle = 1; cycle <= maxCycles; cycle++) {
-            if (!isArenaAutoEnabled || token !== arenaRunToken) return null;
-
-            if (!getArenaTeamTabButton() && !getArenaFeaturedTabButton()) {
-                const menuBtn = getArenaMenuButton();
-                if (menuBtn) {
-                    await randomSleep(700, 800);
-                    forceClickElement(menuBtn);
-                    await waitForArenaCondition(() => getArenaTeamTabButton() || getArenaFeaturedTabButton(), 3000, token, 200);
+            if (isBusy || !isAtFishingSpot()) {
+                failedCasts = 0;
+                // 출동·정비 중이 아닌데 자리를 벗어난 채 15초가 지나면 스스로 복귀
+                if (isBusy || isEngagingBoss || getWorldRallyReturnButton()) {
+                    awaySince = 0;
+                } else if (!awaySince) {
+                    awaySince = Date.now();
+                } else if (Date.now() - awaySince > 15000) {
+                    awaySince = 0;
+                    console.log("🎣 [낚시 복귀] 낚시 위치를 벗어나 있어 돌아갑니다.");
+                    await returnToDefaultHuntingGround();
                 }
+                await sleep(500);
+                continue;
+            }
+            awaySince = 0;
+
+            if (isCurrentlyMounted()) {
+                forceClickElement(getMountButton());
+                await sleep(600);
+                continue;
             }
 
-            const featuredTab = getArenaFeaturedTabButton();
-            if (featuredTab && featuredTab.getAttribute('aria-selected') !== 'true') {
-                await randomSleep(700, 800);
-                forceClickElement(featuredTab);
-                await randomSleep(700, 800);
-            }
-            if (!isArenaAutoEnabled || token !== arenaRunToken) return null;
+            const notice = document.querySelector('.fishing-notice');
 
-            const teamTab = getArenaTeamTabButton();
-            if (teamTab) {
-                forceClickElement(teamTab);
-            }
-
-            const challengeBtn = await waitForArenaCondition(getArenaChallengeButton, 2200, token, 200);
-            if (challengeBtn) {
-                return challengeBtn;
+            if (!notice) {
+                if (failedCasts >= 3) {
+                    console.warn("🎣 [낚시 중단] 3번 던졌지만 낚시가 시작되지 않았습니다. 낚시터에서 다시 켜 주세요.");
+                    break;
+                }
+                failedCasts++;
+                await setAutoHunting(false);
+                simulateKey('f');
+                await sleep(2000);
+                continue;
             }
 
-            console.log(`🔄 [팀난투 탭 갱신 ${cycle}/${maxCycles}] '바로 도전' 버튼 대기 중 (피처 경기 ➔ 편성 재시도)`);
-            await randomSleep(700, 800);
+            failedCasts = 0;
+            const isBite = notice.dataset.bite === 'true';
+            if (isBite || notice.classList.contains('fishing-result')) {
+                await randomSleep(isBite ? 200 : 700, isBite ? 450 : 1300);
+                if (token !== fishingRunToken || !isAtFishingSpot()) continue;
+                simulateKey('f');
+                await sleep(600);
+                continue;
+            }
+            await sleep(100);
         }
 
-        return null;
-    }
-
-    async function runArenaAutoLoop() {
-        if (isArenaLoopRunning) return;
-        isArenaLoopRunning = true;
-        const myToken = ++arenaRunToken;
-
-        console.log("🏟️ [팀난투 자동] 루프를 시작합니다.");
-
-        try {
-            while (isArenaAutoEnabled && myToken === arenaRunToken) {
-                let challengeBtn = getArenaChallengeButton();
-                if (!challengeBtn) {
-                    challengeBtn = await cycleFeaturedToTeamForChallenge(myToken, 15);
-                }
-
-                if (!isArenaAutoEnabled || myToken !== arenaRunToken) break;
-
-                if (!challengeBtn) {
-                    console.log("⏳ [팀난투 대기] '바로 도전' 버튼을 아직 찾지 못해 잠시 후 다시 시도합니다.");
-                    await randomSleep(700, 800);
-                    continue;
-                }
-
-                await randomSleep(700, 800);
-                if (!isArenaAutoEnabled || myToken !== arenaRunToken) break;
-
-                const matchWaitSince = Date.now();
-                latestArenaMatchedAt = 0;
-                latestArenaResultAt = 0;
-
-                console.log("⚔️ [팀난투] '바로 도전' 클릭 — 채팅 '매칭되었습니다' 대기 중...");
-                forceClickElement(challengeBtn);
-
-                const matched = await waitForArenaCondition(
-                    () => latestArenaMatchedAt >= matchWaitSince,
-                    25000,
-                    myToken,
-                    250
-                );
-
-                if (!isArenaAutoEnabled || myToken !== arenaRunToken) break;
-
-                if (!matched) {
-                    console.log("⏳ [팀난투 대기] 매칭 메시지가 아직 없어 재확인합니다.");
-                    await randomSleep(700, 800);
-                    continue;
-                }
-
-                console.log("✅ [팀난투 매칭] '매칭되었습니다' 확인 — '나가기' 버튼 대기 중...");
-
-                const exitBtn = await waitForArenaCondition(getArenaExitButton, 12000, myToken, 250);
-                if (!isArenaAutoEnabled || myToken !== arenaRunToken) break;
-
-                if (exitBtn) {
-                    await randomSleep(700, 800);
-                    if (!isArenaAutoEnabled || myToken !== arenaRunToken) break;
-                    console.log("🚪 [팀난투] '나가기' 버튼 클릭");
-                    forceClickElement(exitBtn);
-                }
-
-                console.log("📊 [팀난투 결과 대기] 채팅 '승리' / '패배' 메시지 확인 중...");
-                const resultOk = await waitForArenaCondition(
-                    () => latestArenaResultAt >= matchWaitSince,
-                    45000,
-                    myToken,
-                    300
-                );
-
-                if (!isArenaAutoEnabled || myToken !== arenaRunToken) break;
-
-                if (resultOk) {
-                    console.log(`🏁 [팀난투 결과 확인] ${latestArenaResultText} — 잠시 후 다음 도전을 준비합니다.`);
-                } else {
-                    console.log("⏱️ [팀난투 결과 타임아웃] 결과 로그가 늦어 '바로 도전' 확인으로 넘어갑니다.");
-                }
-
-                await randomSleep(700, 800);
-            }
-        } finally {
-            if (myToken === arenaRunToken) {
-                isArenaLoopRunning = false;
-                console.log("🛑 [팀난투 자동] 루프가 종료되었습니다.");
-            }
-        }
+        if (token === fishingRunToken) onStop();
     }
 
     // 💡 공통 선택 모달 생성기 (레이드 / 월보 / 옵션별 판매 모달 껍데기 통합)
@@ -2900,7 +2829,7 @@
         return html;
     }
 
-    // 💡 설정 UI (헤더 1번 레이아웃: 전체 ON/OFF + 팀난투 ON/OFF + 접기)
+    // 💡 설정 UI (헤더 1번 레이아웃: 전체 ON/OFF + 접기)
     function createSettingsUI() {
         if (document.getElementById('modak-bot-settings-ui')) return;
         const panel = document.createElement('div');
@@ -2964,12 +2893,10 @@
             <div id="bot-header" style="background:rgba(40,40,40,0.95);padding:9px 10px;border-top-left-radius:7px;border-top-right-radius:7px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid #444;gap:4px;">
                 <span style="pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;">🛠️ 모닥 v${BOT_VERSION}</span>
                 <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                    <button id="toggle-master-btn" title="전체 자동화 ON/OFF (팀난투 ON 시 자동 OFF)" style="padding:2px 6px;font-size:10px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
+                    <button id="toggle-master-btn" title="전체 자동화 ON/OFF" style="padding:2px 6px;font-size:10px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isMasterBotEnabled ? '#1565c0' : '#616161'};color:#fff;">
                         ${isMasterBotEnabled ? '전체 ON' : '전체 OFF'}
                     </button>
-                    <button id="toggle-arena-btn" title="팀난투 자동 ON/OFF (ON 시 전체 자동화 자동 OFF)" style="padding:2px 6px;font-size:10px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:${isArenaAutoEnabled ? '#d84315' : '#546e7a'};color:#fff;">
-                        ${isArenaAutoEnabled ? '난투 ON' : '난투 OFF'}
-                    </button>
+                    <button id="toggle-fishing-btn" title="낚시 자동 ON/OFF (보스 출동 후 낚시 위치로 복귀)" style="padding:2px 6px;font-size:10px;font-weight:bold;border-radius:4px;border:none;cursor:pointer;background:#546e7a;color:#fff;">낚시 OFF</button>
                     <span id="bot-toggle" style="cursor:pointer;font-size:11px;color:#aaa;padding:2px 2px;">[접기]</span>
                 </div>
             </div>
@@ -3155,64 +3082,64 @@
         };
 
         const masterBtn = panel.querySelector('#toggle-master-btn');
-        const arenaBtn = panel.querySelector('#toggle-arena-btn');
         const subControlsEl = panel.querySelector('#bot-sub-controls');
+        const fishingBtn = panel.querySelector('#toggle-fishing-btn');
 
         const syncModeButtonsUI = () => {
+            fishingBtn.style.background = isFishingEnabled ? '#00897b' : '#546e7a';
+            fishingBtn.textContent = isFishingEnabled ? '낚시 ON' : '낚시 OFF';
             masterBtn.style.background = isMasterBotEnabled ? '#1565c0' : '#616161';
             masterBtn.textContent = isMasterBotEnabled ? '전체 ON' : '전체 OFF';
             subControlsEl.style.opacity = isMasterBotEnabled ? '1' : '0.45';
             subControlsEl.style.pointerEvents = isMasterBotEnabled ? 'auto' : 'none';
-
-            arenaBtn.style.background = isArenaAutoEnabled ? '#d84315' : '#546e7a';
-            arenaBtn.textContent = isArenaAutoEnabled ? '난투 ON' : '난투 OFF';
         };
 
-        const applyAutomationMode = async ({ masterOn, arenaOn }) => {
+        const applyAutomationMode = async (masterOn) => {
             isMasterBotEnabled = Boolean(masterOn);
-            isArenaAutoEnabled = Boolean(arenaOn);
-            if (isMasterBotEnabled && isArenaAutoEnabled) {
-                isArenaAutoEnabled = false;
+            if (!isMasterBotEnabled) {
+                isFishingEnabled = false;
+                fishingRunToken++;
             }
-
             localStorage.setItem('modak_master_bot_enabled', String(isMasterBotEnabled));
-            localStorage.setItem('modak_arena_auto_enabled', String(isArenaAutoEnabled));
             syncModeButtonsUI();
 
-            if (isArenaAutoEnabled) {
-                console.log("🏟️ [모드 전환] 팀난투 자동 ON ➔ 기존 전체 자동화를 OFF합니다.");
-                resetRunState();
-                currentBossIndex = -1;
-                await setAutoHunting(false);
-                runArenaAutoLoop();
-            } else {
-                arenaRunToken++;
-                isArenaLoopRunning = false;
-            }
-
             if (isMasterBotEnabled) {
-                console.log("✅ [모드 전환] 전체 자동화 ON ➔ 팀난투 자동을 OFF합니다.");
+                console.log("✅ [모드 전환] 전체 자동화 ON");
                 lastInventoryCheckTime = Date.now();
-            } else if (!isArenaAutoEnabled) {
-                console.log("🛑 [전체 기능 OFF] 모든 자동화 출동·정비·복귀·팀난투를 중지합니다.");
+            } else {
+                console.log("🛑 [전체 기능 OFF] 모든 자동화 출동·정비·복귀를 중지합니다.");
                 resetRunState();
                 currentBossIndex = -1;
                 await setAutoHunting(false);
             }
+        };
+
+        const setFishing = async (on) => {
+            if (on) {
+                const pos = getCoords();
+                if (!pos) return;
+                fishingSpot = { map: getCurrentMapName(), x: pos.x, y: pos.y };
+            }
+            isFishingEnabled = on;
+            const token = ++fishingRunToken;
+            if (on && !isMasterBotEnabled) await applyAutomationMode(true);
+            syncModeButtonsUI();
+            if (on && token === fishingRunToken) {
+                await setAutoHunting(false);
+                runFishingLoop(token, () => setFishing(false));
+            }
+        };
+        fishingBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+        fishingBtn.onclick = (e) => {
+            e.stopPropagation();
+            setFishing(!isFishingEnabled);
         };
 
         masterBtn.addEventListener('mousedown', (e) => e.stopPropagation());
         masterBtn.onclick = async (e) => {
             e.stopPropagation();
             const nextMaster = !isMasterBotEnabled;
-            await applyAutomationMode({ masterOn: nextMaster, arenaOn: false });
-        };
-
-        arenaBtn.addEventListener('mousedown', (e) => e.stopPropagation());
-        arenaBtn.onclick = async (e) => {
-            e.stopPropagation();
-            const nextArena = !isArenaAutoEnabled;
-            await applyAutomationMode({ masterOn: false, arenaOn: nextArena });
+            await applyAutomationMode(nextMaster);
         };
 
         const groundSelectEl = panel.querySelector('#ground-select');
@@ -3511,13 +3438,9 @@
         };
         updateMaintTimerUI();
         setInterval(updateMaintTimerUI, 1000);
-
-        if (isArenaAutoEnabled && !isArenaLoopRunning) {
-            runArenaAutoLoop();
-        }
     }
 
-    // 💡 채팅 감시 (팀난투 매칭/결과 + 월드 이벤트 출현 예고 + [소식] 공략 성공 + '전리품 ' 로그 + 가방 가득 참 시스템 메시지 감지)
+    // 💡 채팅 감시 (월드 이벤트 출현 예고 + [소식] 공략 성공 + '전리품 ' 로그 + 가방 가득 참 시스템 메시지 감지)
     const processedMessages = new Set();
     function markAndReturnIfCurrent(bossIdx, reason) {
         markBossDefeated(bossIdx, reason);
@@ -3540,14 +3463,6 @@
         if (processedMessages.size > 500) {
             const firstKey = processedMessages.values().next().value;
             processedMessages.delete(firstKey);
-        }
-
-        if (text.includes("매칭되었습니다")) {
-            latestArenaMatchedAt = Date.now();
-        }
-        if (text.includes("승리") || text.includes("패배")) {
-            latestArenaResultAt = Date.now();
-            latestArenaResultText = text;
         }
 
         // 1. 채팅에서 '전리품 ' 확인 시 처치 확정 + 딜레이 후 돌아가기 실행
@@ -3709,8 +3624,6 @@
         window.testStop = async () => {
             console.log("🛑 [테스트 강제 중단] 모든 이동/출동 상태 및 쿨다운 목록을 즉시 초기화합니다.");
             resetRunState();
-            arenaRunToken++;
-            isArenaLoopRunning = false;
             BOSS_COOLDOWN_UNTIL.clear();
             joinedRallyBosses.clear();
             bossSpawnNoticeAt.clear();
